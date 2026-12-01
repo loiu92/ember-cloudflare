@@ -18,8 +18,8 @@ files themselves live in R2, in the bucket bound as `FILES`.
 
 Each file in `apps/worker/migrations/` belongs to one kind of Durable Object, which `MIGRATIONS` in
 `apps/worker/src/migrations.ts` names as its scope: `room` for messages, boosts, revocations, the
-room's change log, its log of messages for the search index, its recent deletions, its files and the
-calls of apps' tools that wait to be allowed, and
+room's change log, its log of messages for the search index, its recent deletions, its files, the
+calls of apps' tools that wait to be allowed and the messages people have scheduled there, and
 `workspace` for the workspace-wide tables (the account, people, sessions and the addresses their sockets come from, linked accounts, push
 subscriptions, webhooks, bans, recent searches, rooms, memberships, stars, pending revocations,
 purges and reindexes, the rooms deleted, the apps connected, the tools picked for each agent, and the AI apps people connect to Ember). On DO SQLite, an object applies only its own scope's
@@ -29,11 +29,11 @@ schema is in `apps/worker/search-migrations/`, which only the index applies, lis
 `SEARCH_MIGRATIONS`.
 
 So far rooms keep `messages`, `boosts`, `revocations`, `room_events`, `unindexed_messages`,
-`message_deletions`, `blobs` and `waiting_calls`, the Workspace keeps `accounts`, `users`, `sessions`, `session_addresses`, `identities`,
+`message_deletions`, `blobs`, `waiting_calls` and `scheduled_messages`, the Workspace keeps `accounts`, `users`, `sessions`, `session_addresses`, `identities`,
 `pending_identities`, `membership_checks`, `membership_catch_ups`, `push_subscriptions`, `webhooks`,
-`bans`, `email_links`, `email_link_requests`, `password_resets`, `searches`, `recent_searches`, `rooms`,
-`memberships`, `favorites`, `blocks`, `reports`, `pending_revocations`, `pending_purges`, `pending_reindexes`,
-`deleted_rooms`, `apps`, `app_sign_ins`, `own_app_sign_ins`, `agent_tools`, `outside_clients`, `outside_connections` and `outside_spent_tokens`, and the search index keeps `search_messages`, `search_mentions`, `search_rooms` and the
+`bans`, `email_links`, `email_link_requests`, `password_resets`, `memberful_codes`, `memberful_connection_codes`, `searches`, `recent_searches`, `rooms`, `sections`,
+`memberships`, `favorites`, `blocks`, `reports`, `pending_revocations`, `pending_purges`, `pending_reindexes`, `pending_readers`,
+`deleted_rooms`, `apps`, `app_sign_ins`, `own_app_sign_ins`, `agent_tools`, `outside_clients`, `outside_connections` and `outside_spent_tokens`, and the search index keeps `search_messages`, `search_mentions`, `search_rooms`, `search_keys`, `search_readers`, `search_rekeys` and the
 FTS5 table `search_index`. A room's id also
 names its Durable Object, and the Worker asks the Workspace whether someone is a member before it
 wakes the room for their socket. First run creates the account and its administrator, who signs in
@@ -92,9 +92,16 @@ Objects, D1 or speed call for something else.
   skip Campfire's `connections` and `connected_at` columns: each room's object knows from its
   sockets who's viewing it, and sends that list with its messages. And ours writes only the rows it
   changes, so `unread_at` is the time of the first message since someone last read the room; nothing
-  reads it but to ask whether it's set. In a DM the same `UPDATE` writes every unread row, adding one
+  reads it but to ask whether it's set. A room tells the Workspace of a message a moment after it,
+  longer in a burst, when someone may have joined meanwhile, so the `UPDATE` leaves out each
+  membership whose `created_at` is after the message was written, as the mention counts and pushes
+  below do. In a DM the same `UPDATE` writes every unread row, adding one
   to `memberships.unread_count` (workspace migration 0065), so a DM's row counts its messages since,
-  as Slack's do; a read sets it back to 0.
+  as Slack's do; a read sets it back to 0. A shared room's row counts the messages since that
+  notify its member instead, in `memberships.mention_count` (workspace migration 0085), which the
+  sidebar shows as Slack's mention badge: one more `UPDATE` in the batch that marks the room raises
+  it, for everyone `@channel` or `@everyone` notifies, or for the people a JSON list names, those a
+  message mentions and those `@here` finds active. A read sets it back to 0 with the mark.
 - **No unbounded lists of bound values.** Durable Object SQLite and D1 bind at most 100 values a
   statement, and binding a page's message ids made a 100-message page fail on both.
 - **Tabs that connect again find what changed through an index on messages.** Campfire's
@@ -132,6 +139,54 @@ Objects, D1 or speed call for something else.
   where reading all 1,000 matches took 1.2 ms; for someone in one of the 50, passing over the
   matches in the other 49 on the way to a page of theirs takes about 3 ms, where reading the 1,000
   and then their room's matches took about 12. A word in one message takes 0.03 ms.
+- **The index can keep a room's words under a key.** Search migration 0005 gives a room that not
+  everyone can read a key, a private room or a DM of three people or more its own and a DM of one or
+  two people each of its people's, and the index keeps each word of its messages with the key in
+  front of it, between two characters for private use (`search-words.ts`), so FTS5's list of the
+  messages with a word kept under a key lists only that room's, or that person's DMs'. A search looks
+  for each word plainly and under the keys of the rooms it looks in, and its searcher's own. Porter
+  stems a word under a key as it does the word alone, as keys are written in digits and consonants,
+  but for words of one or two letters. The index keeps an open room's words plainly, as before, and a
+  room's it hasn't heard about too. The release before this one reads words kept either way, and keeps
+  a room's under its keys once it has them, so a copy that goes back to it reads the index this one
+  leaves. The Workspace queues each room whose kind changes in `pending_readers` (migration 0080) and
+  its alarm tells the index of them, 100 rooms a call, settling a room only at the version it told, so
+  a room queued again meanwhile is told of again. The index asks the Workspace who can read each room
+  it holds messages of and hasn't heard about (`search_rooms.heard`, search migration 0006, which
+  every room it held before starts without): at once as such a room sends it messages, without the
+  room waiting for the answer, 100 rooms a call, and the rest with its walk, below, as after an update
+  or a copy coming back to this release. An answer about a room it has been told of since it asked
+  changes nothing, as it may be from before the change. So the index misses no room whose kind changed
+  while a copy ran the release before, whether it came from the one before that or went back to it
+  from this one.
+- **The index keeps a room's earlier messages under its keys a few at a time.** Hearing that a room's
+  words go under keys, the index keeps its messages of the last hour under them at once, up to 200,
+  and leaves the rest to a walk: 125 an hour, or 3,000 a day, the newest of any room's first. Each
+  writes about three rows, half what taking a new message does, so the walk spends about a tenth of
+  the 100,000 rows Workers Free lets a day write, which running out of stops Ember until midnight UTC.
+  A run first asks about up to 40 of the rooms the index hasn't heard about, each taking three of its
+  125, as hearing about a room writes about nine rows, so asking about every room a copy held before
+  keeps to the same tenth. `search_rekeys` notes each room with messages left and one more than the
+  number of its newest, so a run goes on where the last stopped, and the index's storage keeps when
+  the next run is due. Until the walk reaches a message, a search finds it as before, plainly.
+- **The index keeps Chinese, Japanese and Korean as pairs of characters.** Their words have nothing
+  between them, so FTS5's tokenizer takes a run of their characters for one word, and a search for 会議
+  (meeting) found nothing in 明日の会議の予定を確認してください (please check the schedule of tomorrow's
+  meeting). The index keeps each run as a term for each of its characters with the next, and its last
+  character alone (`termsOf` in `search-words.ts`), plainly or under keys, and a search looks for a
+  word of them as the terms of it a longer run has too, in a row: its pairs but its last character's,
+  or, for one character, any term it starts. A letter or number beside a run is a word of its own, as
+  the 3 of 3月. Over 100,000 Japanese messages, pairs make the index 42 MB where it was 25, and a
+  search for two characters takes 0.1 ms of SQLite, for one 1.4 ms, and for の, in nearly every
+  message, 6.5 ms. The words a match matched are the search's own runs, as a pair can hold more than
+  it searched for. Search migration 0007 adds `search_messages.paired`, and `search_pairing`, a walk
+  through the messages the index held before, newest first, that the walk above takes further each
+  hour: a run reads up to 5,000 of them, about 10,000 rows, so a day's runs read a twentieth of the 5
+  million rows Workers Free lets a day read, and pairs those with runs in them as far as what's left
+  of its 125 goes, passing the rest, which the index keeps the same either way. Until it reaches a
+  message, a search finds it by its runs whole, as before, since it looks for each word as the index
+  kept it then too. A copy that goes back to the release before this one finds the messages this one
+  paired by their other words alone, and coming back, finds what that release took by its runs whole.
 - **Search filters are conditions on the index's own rows.** Slack narrows a search with modifiers
   such as `in:`, `from:` and `has:link`, which Campfire has none of. The index keeps what they narrow
   by beside each message (search migration 0003): who wrote it, the thread it's in, whether it has a
@@ -194,6 +249,30 @@ Objects, D1 or speed call for something else.
   when a message's text last changed. Room migration 0012 turned the plain-text bodies from before
   it into the paragraph Lexxy sends for typed text, in SQL, and set `edited_at` from `updated_at`
   for the messages already edited.
+- **A room mention keeps only the room's id.** A room picked after # is an attachment of
+  `application/vnd.campfire.room` whose sgid is the room's id, with no name in it, so a rename shows
+  at once and no message stores a private room's name. Its plain text says `#name` for an open room
+  and `#private room` for a private one, whoever wrote it, since notifications and search reach
+  people who aren't in the room, and the Worker reads no private room's name for it
+  (`MENTIONED_ROOMS`). Each client names the rooms its sidebar lists, and no others.
+- **A message keeps whom it notified.** Slack's @here, @channel and @everyone mention no one: each is
+  an attachment whose sgid is its name, which no user id can be, as a bot's Slack payload makes one
+  of its text's `<!here>`, `<!channel>` or `<!everyone>`. As a message is written its room asks
+  the Workspace whether it may notify the room, which only a message sent to a room's timeline does,
+  not one in a DM, a reply in a thread, a bot's reply or an AI's answer, and never one from an AI
+  agent, and whether it may with @everyone, which only an open room takes, from anyone but a guest.
+  The Workspace answers in one statement, which reads too the account's settings, where
+  administrators can keep @channel and @here, or @everyone, to themselves, and
+  `rooms.channel_mentions_allowed` (workspace migration 0083), 1 until an administrator turns them
+  off in the room's settings. A special mention the answer leaves out is stored as the text it
+  shows, so it notifies nobody, and doesn't look as if it did.
+  `messages.notifies` (room migration 0082) keeps the widest it made, `here`, `channel` or `everyone`,
+  or null for none, and an edit can only narrow it, since an edit notifies nobody. The room's log
+  reads it with the message's text, and history sends it, which highlights the message as one that
+  mentions everyone. Before a message making one goes, the composer asks the Workspace how many people
+  the room holds and how many each mention would notify (`GET /api/rooms/<id>/notified`), to ask its
+  writer first in a room of six or more, as Slack does: one batch of two counts over the room's
+  memberships, @here's of those whose tabs are in use, which it binds as one JSON list, as the pushes do.
 - **Sessions keep a digest of their token.** Campfire stores each session's token as it is and signs
   the cookie that carries it. We store an HMAC of the token, keyed by `SESSION_SECRET`, so a leaked
   database or backup holds no live sessions; changing the secret still signs everyone out, as
@@ -381,6 +460,16 @@ Objects, D1 or speed call for something else.
   decide who can see a room, so nothing comes between the read and the writes. A deleted room leaves
   the order with its row. Whether only administrators create rooms stays in the account's settings,
   as in Campfire, and the Workspace keeps it with the rest of the account it has read.
+- **A room's sidebar section is a column of the room**, `rooms.section_id`, beside a `sections` table
+  of their names and places (workspace migration 0081), so the sidebar's statement reads each room's
+  section with the room, and the sections come from one more statement in the same batch. Saving the
+  layout in Rooms and permissions puts the sections in order, then each room the administrator could
+  order in its section, or in none, in two `UPDATE ... FROM json_each`, given the order and the
+  rooms' pairs of room and section as JSON values, so it binds the same few values however many rooms
+  there are, and skips what's in place already. A room in a section the layout doesn't list, as one
+  made after the page read the layout, stays where it is. Two sections can't share a name, with
+  letters in either case alike, which the statements that make and rename one check as they write,
+  and deleting one puts its rooms in none in the same batch.
 - **A room's huddle is columns of the room.** A huddle's sockets are its room's object's, which
   alone knows who's in it, and Campfire has nothing like one. For everyone in the room to see it, in
   the huddle or not, the Workspace keeps who's in it, a JSON list of their ids in the order they
@@ -484,6 +573,17 @@ Objects, D1 or speed call for something else.
   switch names, keeps the rest, and returns all three, which the Workspace tells that person's
   tabs, one change at a time, so that the last a tab hears of is the last kept. Deleting an account
   puts all three back to 1, with the rest of the person's picks.
+- **A pause of someone's notifications is a column of the person.** `users.notifications_paused_until`
+  (workspace migration 0086) is when their pause ends, as an ISO 8601 time in UTC, which the browser
+  works out, since Ember keeps nobody's time zone, or null while they've paused none. The queries
+  that find a message's pushes, the room's for one that notifies it, and an invitation's into a
+  huddle each leave out whoever's pause ends after the time they bind, which ISO times in UTC let
+  SQLite compare as text, so a pause costs them no statement, and one that has passed needs no write
+  to end, nor keeps anything to send once it has. The people directory reads the column with the
+  rest of the person and lists it only while it's ahead, so their half-moon is in the list everyone
+  already loads, and one `UPDATE`, batched with reading the person back, saves a pause or ends it,
+  which the Workspace tells everyone's tabs as `user.updated`, as it does a rename. Deleting an
+  account clears it.
 - **Each group of people has one DM, found by its key.** Ember keeps each DM's members' ids, sorted,
   as a JSON array in `rooms.direct_key` (workspace migration 0016), under a unique index. Starting a
   DM is one batch: it adds the room unless the key has one (`ON CONFLICT DO NOTHING`), puts the
@@ -600,12 +700,18 @@ Objects, D1 or speed call for something else.
   deleted since has none, and isn't pushed. The Workspace finds a message's recipients and badges in
   one query, in the batch that applies the room's events, just after the message's unread marks,
   through the memberships' key, the subscriptions' index led by the person and, for the badge,
-  `index_memberships_on_user_id_and_room_id`. So pushes add no round trip to either object. An
-  invitation into a huddle is pushed by one more statement of that shape, in the call by which its
-  room has the Workspace invite people: it reads the memberships of the people invited by their key,
-  however many the room has, and their subscriptions and badges as a message's does. Nothing is
-  stored of who has Ember in view, which decides who is pushed one: each workspace socket keeps
-  whether its tab is shown in its attachment, as a room's socket does.
+  `index_memberships_on_user_id_and_room_id`, with the rooms' key for whether a muted one is a DM,
+  as the badge counts what Activity does: no room hidden, and of those muted only a DM or a room
+  with a mention of its owner. A message that notifies the room with @channel, or
+  with @everyone in an open room, where everyone is, is pushed by a second query of that shape,
+  which reaches everyone who hears the room's @mentions or more, and one with @here by the same
+  query as any message, with the people whose Ember is in use, as the Workspace's presence has them,
+  added to those it mentions. So pushes add no round trip to either object. An invitation into a
+  huddle is pushed by one more statement of that shape, in the call by which its room has the
+  Workspace invite people: it reads the memberships of the people invited by their key, however many
+  the room has, and their subscriptions and badges as a message's does. Nothing is stored of who has
+  Ember in view, which decides who is pushed one: each workspace socket keeps whether its tab is
+  shown in its attachment, as a room's socket does.
 - **A bot is found by its id, so its token needs no index.** Campfire keeps a bot's token in
   `users.bot_token` under a unique index, and finds the bot a key names by its id and token together
   (`User.authenticate_bot`). Ours keeps the token in the same column (workspace migration 0027)
@@ -626,10 +732,14 @@ Objects, D1 or speed call for something else.
 - **A message's file is part of its row.** Campfire attaches a file to its message through Active
   Storage's `active_storage_attachments`, a table of its own, which on D1 would cost a page of
   messages another round trip. A message has at most one file, so ours keeps it as the message shows
-  it, as JSON in `messages.attachment` (room migration 0029): its key, name, type, size, and an
-  image's width and height. A page of messages reads no other table for it, and its addresses are
-  signed as the page is answered. An upload's row in `blobs` keeps the id the app gave its message
-  and, once the room posts it, the message's, so a part sent again answers with the same message.
+  it, as JSON in `messages.attachment` (room migration 0029): its key, name, type, size, an image's
+  width and height, a sound's waveform, the 100 levels its uploader's browser works out as the
+  upload starts, which the upload's row in `blobs` keeps in `waveform` until the room posts it (room
+  migration 0088), and a video's length, which that browser reads as the upload starts and the row
+  keeps in `duration` (room migration 0089), so its player shows it without loading the video. A
+  page of messages reads no other table for it, and its addresses are signed as the page is
+  answered. An upload's row in `blobs` keeps the id the app gave its message and, once the room
+  posts it, the message's, so a part sent again answers with the same message.
 - **Accounts elsewhere are linked by their issuer and subject.** Signing in with Memberful links
   someone here to a member of a Memberful site in `identities` (workspace migration 0037), keyed by
   the issuer, the site's origin, and the subject, the member's id there, so a member of another site
@@ -727,7 +837,22 @@ Objects, D1 or speed call for something else.
   the account, and trying one counts the try, in a batch that first counts a time nobody was asked
   for in `email_link_requests`, under a name no address is counted under, and deletes it: a Durable
   Object keeps an answer back until what it wrote is stored for good, so writing only for an
-  address with an account, or a code, would answer later for it.
+  address with an account, or a code, would answer later for it. The codes Ember emails Memberful's
+  members to sign in with on its own sign-in page count there too, and each is a row in
+  `memberful_codes` (workspace migration 0090), one an address, by its lowercase, with the HMAC of
+  the code and the Memberful site whose member has the address, which Ember emails only once that
+  site's admin API finds them, so that another site's keys end it. Trying one is the same
+  `UPDATE … RETURNING`, in the same batch with a change nobody asked for, and signing in spends it
+  with a `DELETE … RETURNING` that matches its digest, so two at once spend it once; saving one
+  deletes those that have expired, through the index on `expires_at`. The codes Ember emails to
+  connect a Memberful account from a profile are rows in `memberful_connection_codes` (workspace
+  migration 0091), one a person, by their id, with the address it went to, in lowercase, the site,
+  and the digest of the password that checked out as they asked for it, which saving the code and
+  connecting with it need `users.password_digest` to be still, so that a new password ends it, as it
+  ends a connection started on Memberful's page; a new password, a reset, deleting the account and
+  disconnecting delete the person's. Trying one is the same `UPDATE … RETURNING` in a batch with a
+  change nobody asked for, since one is kept only for an address a member has, and connecting spends
+  it with a `DELETE … RETURNING` that matches its digest.
 - **A bot's cards are part of its message's row.** Cards, what a Slack-compatible webhook's legacy
   attachments show, are kept as JSON in `messages.cards` (room migration 0034), as a file is, rather
   than in the body as Action Text attachments, which the rich text pipeline would sanitize as

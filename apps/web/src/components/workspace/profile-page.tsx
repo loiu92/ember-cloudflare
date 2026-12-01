@@ -6,11 +6,16 @@ import {
   MAX_EMAIL_ADDRESS_LENGTH,
   MAX_PASSWORD_LENGTH,
   MAX_USER_NAME_LENGTH,
+<<<<<<< HEAD
   MAX_PROFILE_FIELD_VALUE_LENGTH,
+=======
+  MEMBERFUL_CONNECTED_NOTICE,
+>>>>>>> ember/v0.6.1
   MEMBERFUL_DISCONNECTED_NOTICE,
   MIN_PASSWORD_LENGTH,
   sameMood,
   type AccountDeletion,
+  type DirectoryUser,
   type Me,
   type MemberfulStatus,
   type PersonMood,
@@ -46,6 +51,7 @@ import { ConversationNotifications } from "./conversation-notifications";
 import { DoNotDisturb } from "./do-not-disturb";
 import { DeleteAccount } from "./delete-account";
 import { HuddleSoundSwitches } from "./huddle-sound-switches";
+import { PauseNotifications } from "./pause-notifications";
 import { MemberfulConnection } from "./memberful-connection";
 import { InstallInstructions } from "./notification-help";
 import { HEADER_TEXT_BUTTON } from "./page-header";
@@ -75,6 +81,8 @@ interface Props {
   huddleSounds: HuddleSounds | null;
   /** Called as a switch saves one of a huddle's sounds, with what keeps the sounds the server answers. */
   askForHuddleSounds: () => (sounds: HuddleSounds) => void;
+  /** Called as Pause notifications pauses them, or resumes them, with what lists you in the people directory as the server answers. */
+  askForPause: () => (me: DirectoryUser) => void;
   /** Signs out, settling with whether it did. */
   onSignOut: () => Promise<boolean>;
   /** Deletes your account and goes to sign in, settling once it's deleted, or failing with why not. */
@@ -166,11 +174,17 @@ function disconnectsWithNewPassword(memberful: MemberfulStatus | null, sso: SsoS
  * everywhere.", and Remove avatar takes away, then your name, username, email address, a new password,
  * unless Memberful or single sign-on signs you in without one, your current password while you have
  * one, which changing your email address or password takes, and your
+<<<<<<< HEAD
  * bio, which Save changes saves with the notice "✓", keeping the page, then your mood, an emoji and a
  * few words beside your name, which Save mood wears and Clear takes off, and which comes off by itself
  * when the Clear-at menu says, then the workspace's profile fields its administrators asked, an input
  * each, or a menu of its choices for one that has them, saved with the rest, then, while members sign in with
  * Memberful, connecting your Memberful account, or the one you've connected, which Disconnect Memberful
+=======
+ * bio, which Save changes saves with the notice "✓", keeping the page, then, while members sign in with
+ * Memberful, connecting your Memberful account, with a code Ember emails while it can, which shows the
+ * notice "Your Memberful account is connected.", or the one you've connected, which Disconnect Memberful
+>>>>>>> ember/v0.6.1
  * unlinks with the notice "Your Memberful account is disconnected.", then, likewise, while members sign
  * in with single sign-on, connecting your account at the provider, then, while Ember AI is on, how much
  * @ember thinks and how long it answers you, then Do not disturb, which hushes your push notifications
@@ -180,7 +194,11 @@ function disconnectsWithNewPassword(memberful: MemberfulStatus | null, sso: SsoS
  * the top bar. Go Back returns to the page it was opened from. Your avatar, name, username, bio and mood
  * reach everyone's open pages at once, through the workspace socket, as they reach the rail.
  */
+<<<<<<< HEAD
 export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndChanged, huddleSounds, askForHuddleSounds, onSignOut, onDeleteAccount, onFailed }: Props) {
+=======
+export function ProfilePage({ me, rooms, askForRoom, huddleSounds, askForHuddleSounds, askForPause, onSignOut, onDeleteAccount, onFailed }: Props) {
+>>>>>>> ember/v0.6.1
   const [fields, setFields] = useState<Fields | null>(null);
   /** The profile as the page last loaded or saved it. */
   const saved = useRef<Fields | null>(null);
@@ -204,11 +222,12 @@ export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndC
    */
   const [savedName, setSavedName] = useState(me.name);
   /**
-   * Whether you have an email address saved, which signing in with your password takes, so disconnecting
-   * Memberful needs it: from loading and saving the profile alone, which change it, so a photo's answer
-   * arriving late doesn't take it away.
+   * Your email address as the profile last loaded or saved it, which signing in with your password takes,
+   * so disconnecting Memberful needs it, and which asking for a code to connect Memberful offers: from
+   * loading and saving the profile alone, which change it, so a photo's answer arriving late doesn't take it away.
    */
-  const [hasEmailAddress, setHasEmailAddress] = useState(false);
+  const [savedEmailAddress, setSavedEmailAddress] = useState<string | null>(null);
+  const hasEmailAddress = savedEmailAddress !== null;
   /** The Memberful account you've connected, or none to connect yet, or null while there's nothing to show. */
   const [memberful, setMemberful] = useState<MemberfulStatus | null>(null);
   /** The account at the single sign-on provider you've connected, or none to connect yet, or null while there's nothing to show. */
@@ -240,8 +259,12 @@ export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndC
   const [saving, setSaving] = useState(false);
   const passwordInput = useRef<HTMLInputElement>(null);
   const currentPasswordInput = useRef<HTMLInputElement>(null);
-  /** Whether you've disconnected your Memberful account here, with Disconnect or a new password, since when no answer shows it connected: connecting one reloads the page. */
-  const disconnectedMemberful = useRef(false);
+  /**
+   * Where you stand with Memberful as the last change made here answered it, connecting your account with a
+   * code, or disconnecting it with Disconnect or a new password, or null before one, which an answer arriving
+   * late, from before it, doesn't undo: connecting on Memberful's page reloads the page.
+   */
+  const changedMemberful = useRef<{ memberful: MemberfulStatus | null } | null>(null);
   /** Likewise for your account at the single sign-on provider. */
   const disconnectedSso = useRef(false);
   const account = useAccount();
@@ -267,8 +290,13 @@ export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndC
         setFieldValues(savedFieldValues.current);
         setAskedFields(answer.profile.fields ?? []);
         setSavedName(answer.profile.name);
+<<<<<<< HEAD
         setHasEmailAddress(answer.profile.emailAddress !== null);
         showAnswer(answer, askedAt);
+=======
+        setSavedEmailAddress(answer.profile.emailAddress);
+        showAnswer(answer);
+>>>>>>> ember/v0.6.1
         // Only from here and the Ember AI section's own saves, as a save of the profile or a photo can
         // answer after a change there, with your model and levels from before it.
         setAssistant(answer.profile.assistant);
@@ -301,10 +329,11 @@ export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndC
     setPicture((shown) => (shown && avatarVersionOf(shown.avatarUrl) > avatarVersionOf(answered.avatarUrl) ? shown : answered));
     // Nothing takes a password away, so an answer arriving late doesn't hide the field.
     setHasPassword((had) => had || profile.password);
-    // Nothing connects a Memberful account without a reload, so once it's disconnected here, an answer
-    // arriving late doesn't show it connected again, and shows what the Worker does for one disconnected.
+    // Once your Memberful account is connected or disconnected here, an answer arriving late, as a photo's can,
+    // that doesn't have it so shows it as the change left it.
     const { memberful } = profile;
-    setMemberful(disconnectedMemberful.current && memberful?.connected ? (memberful.membersOnly ? { membersOnly: true, connected: null } : null) : memberful);
+    const changed = changedMemberful.current;
+    setMemberful(changed && Boolean(changed.memberful?.connected) !== Boolean(memberful?.connected) ? changed.memberful : memberful);
     const { sso } = profile;
     setSso(disconnectedSso.current && sso?.connected ? (sso.ssoOnly ? { ...sso, connected: null } : null) : sso);
     setMembershipNeeded(profile.membershipNeeded);
@@ -319,9 +348,16 @@ export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndC
     setTransferId(transferId);
   }
 
+  /** Shows your profile as connecting your Memberful account with a code answered it, with the notice. */
+  function connectedMemberful(answer: ProfileAnswer) {
+    changedMemberful.current = { memberful: answer.profile.memberful };
+    showAnswer(answer);
+    flash("notice", MEMBERFUL_CONNECTED_NOTICE);
+  }
+
   /** Shows your profile as disconnecting your Memberful account answered it, with the notice. */
   function disconnected(answer: ProfileAnswer) {
-    disconnectedMemberful.current = true;
+    changedMemberful.current = { memberful: answer.profile.memberful };
     showAnswer(answer);
     flash("notice", MEMBERFUL_DISCONNECTED_NOTICE);
   }
@@ -405,18 +441,22 @@ export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndC
         saved.current = now;
         setSavedName(answer.profile.name);
         setFields((fields) => fields && settled(fields, sent, now));
+<<<<<<< HEAD
         const nowFieldValues = fieldValuesOf(answer.profile.fields);
         savedFieldValues.current = nowFieldValues;
         setFieldValues((values) => values && settledFieldValues(values, sentFieldValues, nowFieldValues));
         setAskedFields(answer.profile.fields ?? []);
         setHasEmailAddress(answer.profile.emailAddress !== null);
+=======
+        setSavedEmailAddress(answer.profile.emailAddress);
+>>>>>>> ember/v0.6.1
         // The passwords leave their fields, unless others were typed meanwhile.
         if (passwordInput.current?.value === password) passwordInput.current.value = "";
         if (currentPasswordInput.current?.value === currentPassword) currentPasswordInput.current.value = "";
         // A new password disconnects the accounts elsewhere, as Disconnect does, while your email address
         // lets it sign you in, so an answer arriving late, as a photo's can, doesn't show them connected again.
         if (password !== "") {
-          if (!answer.profile.memberful?.connected) disconnectedMemberful.current = true;
+          if (!answer.profile.memberful?.connected) changedMemberful.current = { memberful: answer.profile.memberful };
           if (!answer.profile.sso?.connected) disconnectedSso.current = true;
         }
         showAnswer(answer, askedAt);
@@ -591,11 +631,14 @@ export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndC
           <MemberfulConnection
             connected={memberful.connected}
             membersOnly={memberful.membersOnly}
+            codes={memberful.codes === true}
+            emailAddress={savedEmailAddress ?? ""}
             hasPassword={hasPassword}
             hasEmailAddress={hasEmailAddress}
             membershipNeeded={membershipNeeded}
             signsInOtherwise={!hasPassword && sso?.connected ? MEMBERFUL_WITH_SSO : undefined}
             closed={memberfulClosed}
+            onConnected={connectedMemberful}
             onDisconnected={disconnected}
             onFailed={onFailed}
           />
@@ -618,7 +661,11 @@ export function ProfilePage({ me, rooms, askForRoom, dndUntil, askForDnd, onDndC
         {assistant && <AnswerLevels assistant={assistant} onChanged={setAssistant} onFailed={onFailed} />}
         {apps.length > 0 && <YourApps apps={apps} onChanged={setApps} onFailed={onFailed} />}
         {outsideAi && <YourOutsideAi connections={outsideAi} onChanged={setOutsideAi} onFailed={onFailed} />}
+<<<<<<< HEAD
         <DoNotDisturb dndUntil={dndUntil} askForDnd={askForDnd} onChanged={onDndChanged} onFailed={onFailed} />
+=======
+        <PauseNotifications meId={me.id} askForPause={askForPause} onFailed={onFailed} />
+>>>>>>> ember/v0.6.1
         {huddleSounds && <HuddleSoundSwitches sounds={huddleSounds} askForSounds={askForHuddleSounds} onFailed={onFailed} />}
         {rooms && <ConversationNotifications me={me} rooms={rooms} askForRoom={askForRoom} onFailed={onFailed} />}
         <BlockedPeople />

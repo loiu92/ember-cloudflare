@@ -18,8 +18,12 @@ import {
   isRoomId,
   mailboxOf,
   mailboxUnder,
+<<<<<<< HEAD
   MAX_GUEST_NAME_LENGTH,
   MAX_PROFILE_FIELDS,
+=======
+  MAX_SECTIONS,
+>>>>>>> ember/v0.6.1
   NAVIGATION_SLOTS,
   othersAfterMove,
   parseWorkspaceClientFrame,
@@ -59,6 +63,7 @@ import {
   type Invited,
   type Involvement,
   type Me,
+  type MembersChange,
   type NavigationIconChanges,
   type NavigationIcons,
   type NewBot,
@@ -66,8 +71,12 @@ import {
   type NewRoom,
   type NewRoomForm,
   type NewWorkspace,
+<<<<<<< HEAD
   type NewUserGroup,
   type PersonMood,
+=======
+  type NotifiedCounts,
+>>>>>>> ember/v0.6.1
   type PersonRole,
   type Profile,
   type ProfileChanges,
@@ -82,13 +91,22 @@ import {
   type RoomGuest,
   type RoomId,
   type RoomKind,
+  type RoomLayout,
   type RoomSettings,
+<<<<<<< HEAD
   type SavedMessage,
+=======
+  type SavedRoomLayout,
+>>>>>>> ember/v0.6.1
   type Search,
+  type Section,
+  type SectionChoice,
+  type SectionId,
   type SentTestEmail,
   type SharedRoom,
   type Sidebar,
   type SidebarRoom,
+  type SpecialMention,
   type User,
   type UserId,
   type UserStatus,
@@ -141,6 +159,7 @@ import { blockedWordsCheck, type BlockedWordsCheck } from "@ember/protocol/block
 import { hearsAllHuddleSounds, type HuddleSoundChanges, type HuddleSounds, type PastHuddle } from "@ember/protocol/huddles";
 import type { MemberfulKeysChange, MemberfulSaved } from "@ember/protocol/memberful";
 import type { HandledReports, NewReport, ReportOutcome, Reports, ReportSubject } from "@ember/protocol/reports";
+import { PRIVATE_ROOM_NAME, type MentionRoom } from "@ember/richtext";
 import type { Gateway } from "./assistant/gateway";
 import { modelsFileUrlOf, type KeptModelsFile, type KeptWorkersAiModels } from "./assistant/offered";
 import { providerMovesOf } from "./assistant/model-tests";
@@ -150,18 +169,20 @@ import { banProblem, type BanProblem } from "./bans";
 import { blockedWordsVersion, type BlockedWords } from "./blocked-words";
 import { botKeyOf, botKeyParts, isBotToken, newBotToken, webhookTokenOf } from "./bots/keys";
 import { openDb, type Db } from "./db";
-import { alreadyAMemberEmail, emailDomainLinkEmail, invitationEmail, passwordResetCodeEmail, testEmail } from "./emails";
+import { alreadyAMemberEmail, emailDomainLinkEmail, invitationEmail, memberfulCodeEmail, memberfulConnectionCodeEmail, passwordResetCodeEmail, testEmail } from "./emails";
 import { guestSignIn, type Env } from "./env";
 import { pictureObjects, type StoredPicture } from "./files/pictures";
 import type { RelayKey } from "./huddles/relay";
 import type { HuddleApp, RoomHuddles, SfuApp } from "./huddles/sfu";
 import { alphanumeric, sortableId } from "./ids";
-import { sendEmail, sendEmails, senderOf, type Sender } from "./mail";
+import { sendEmail, sendEmails, senderOf, type Email, type Sender } from "./mail";
 import {
   deployedMemberfulOf,
+  memberByEmailQuery,
   memberfulApiOf,
   memberfulWebhooksOf,
   membershipsOf,
+  memberWithEmail,
   namelessMember,
   openMemberfulSecrets,
   sealMemberfulSecrets,
@@ -178,6 +199,8 @@ import { AddressLimit, FixedWindowLimit } from "./rate-limit";
 import { urlOf } from "./request-url";
 import { OPEN_ROOMS_ONLY, sessionTag } from "./revocations";
 import type { HuddleChange, RoomEvent } from "./room-log";
+import { searchIndex } from "./search-index";
+import type { RoomReaders } from "./search-words";
 import { appConnector } from "./apps/connector";
 import { ACCESS_TTL_SECONDS, CODE_TTL_MS, provesChallenge, REFRESH_TTL_MS } from "./outside/oauth";
 import { OutsideStore, type NewOutsideConnection, type OutsideClient, type OutsideTokens, type StoredOutsideConnection } from "./outside/store";
@@ -194,11 +217,14 @@ import { CLOSE_REASONS, closeTooLarge, isTooLarge, MAX_WORKSPACE_FRAME_SIZE, RES
 import type { Transfer } from "./transfers";
 import type { TurnstileKeys } from "./turnstile";
 import {
+  allowingChannelMentions,
   allowingHuddles,
   NEW_ACCOUNT_LOOKS,
+  NOTHING_KEPT,
   WorkspaceStore,
   type AccountChange,
   type AgentSetup,
+  type AppNotifications,
   type AvatarOwner,
   type BotKey,
   type BotSlackRoom,
@@ -214,6 +240,7 @@ import {
   type LinkedPerson,
   type LoggedOut,
   type LoggedOutSessions,
+  type MessagePush,
   type OtherWays,
   type MovedModel,
   type NewPerson,
@@ -225,6 +252,7 @@ import {
   type RoomEventDeliveries,
   type StoredGroup,
   type SavedAssistant,
+  type SavedMemberfulCode,
   type SavedModel,
   type SavedRoomChange,
   type SavedSso,
@@ -235,6 +263,7 @@ import {
   type StoredAppRead,
   type AgentToolPicks,
   type ChangedPicks,
+  type ChosenSection,
   type StoredToolPick,
   type StoredAgentSettings,
   type StoredBot,
@@ -350,6 +379,8 @@ const asStored = (emailAddress: string) => emailAddress.replace(/[A-Z]+/g, (lett
 const EMAIL_DOMAIN_LINK_MS = 60 * 60 * 1000;
 /** How long a code someone asks for to reset their password works, as its email and page say. */
 const PASSWORD_RESET_CODE_MS = PASSWORD_RESET_CODE_MINUTES * 60 * 1000;
+/** How long a code Ember emails a Memberful member to sign in with works: as long as one to reset a password. */
+const MEMBERFUL_CODE_MS = PASSWORD_RESET_CODE_MS;
 /**
  * Link previews someone may ask for in a minute, since a preview fetches any page someone names, which
  * would otherwise make the Worker anyone's fetcher.
@@ -368,6 +399,7 @@ const WAITING_PROBES = 20;
  * subrequest, of which an invocation on the Free plan can make 50, its queries included.
  */
 const DELIVERIES_PER_RUN = 40;
+<<<<<<< HEAD
 /** How many lapsed stays of the guests of one room one run lapses, before the next takes the rest. */
 const GUEST_STAYS_LAPSED_AT_ONCE = 20;
 /**
@@ -376,13 +408,27 @@ const GUEST_STAYS_LAPSED_AT_ONCE = 20;
  * and the person it publishes again, each a query or a call.
  */
 const COSTS_PER_LAPSED_STAY = 5;
+=======
+
+/** How many rooms whose kind changed an alarm run tells the search index who can read, in one call. */
+const READERS_PER_RUN = 100;
+>>>>>>> ember/v0.6.1
 /**
  * How long a change waits for the rooms to close the sockets it queued before it answers. The alarm sees
  * to a room that takes longer.
  */
 const CLOSING_SOCKETS_MS = 2_000;
+<<<<<<< HEAD
 /** How long the Workspace waits to ask again what the outbox is due, when the asking failed: a minute, since what's due stays due however long the answer takes. */
 const SCHEDULING_RETRY_MS = 60_000;
+=======
+
+/**
+ * The tag on the workspace sockets of an app that shows notifications itself, as the desktop app does,
+ * which are sent them (`notify`), after the tags of their person and session.
+ */
+const NOTIFYING_TAG = "notifications";
+>>>>>>> ember/v0.6.1
 /** How many of a banned person's messages a room deletes each time the outbox asks: a page of history's worth. */
 const MESSAGES_PER_PURGE = 100;
 /** How soon from now someone may ask a reminder to come back, at the soonest. */
@@ -517,6 +563,9 @@ const accountOf = (
     hideTranslationButtons,
     customStyles,
     restrictRoomCreation,
+    restrictChannelMentions,
+    restrictEveryoneMention,
+    warnBeforeNotifying,
     customDomain,
     joinLink,
     openSignUp,
@@ -529,6 +578,7 @@ const accountOf = (
     navigationIcons,
     huddleCameras,
     huddleScreens,
+    huddleVideo,
     updatedAt,
     storedLogo,
   }: JoinableAccount,
@@ -539,6 +589,9 @@ const accountOf = (
   hideTranslationButtons,
   customStyles,
   restrictRoomCreation,
+  restrictChannelMentions,
+  restrictEveryoneMention,
+  warnBeforeNotifying,
   logo: storedLogo && accountLogoPath(updatedAt),
   customDomain,
   joinLink,
@@ -553,6 +606,7 @@ const accountOf = (
   huddles,
   huddleCameras,
   huddleScreens,
+  huddleVideo,
 });
 
 /** The parts of the account that Ember AI's settings are made of. */
@@ -743,9 +797,10 @@ export interface YourProfile {
    * Whether Memberful is members only, whether single sign-on is the only way in, and the accounts
    * elsewhere you've connected, from which the Worker, which knows the Memberful site and the provider,
    * tells your profile where you stand with each (`Profile.memberful`, `Profile.sso`), or null for a
-   * guest, who has nothing to connect.
+   * guest, who has nothing to connect, with whether Ember can email you a code to connect Memberful
+   * with, while it's members only, which the Worker offers while it has the API key (`MemberfulStatus.codes`).
    */
-  elsewhere: { membersOnly: boolean; ssoOnly: boolean; accounts: LinkedAccount[] } | null;
+  elsewhere: { membersOnly: boolean; ssoOnly: boolean; accounts: LinkedAccount[]; memberfulCodes: boolean } | null;
 }
 
 /** Someone as their page shows them to the person asking. */
@@ -760,6 +815,12 @@ export interface ShownPerson {
   transfer: Transfer | null;
   /** What the page tells everyone of an agent an administrator made, or null for anyone else. */
   agent: AgentProfile | null;
+}
+
+/** Whom someone can mention somewhere: the people there, and the special mentions they can make there. */
+export interface Mentionable {
+  people: DirectoryEntry[];
+  specialMentions: SpecialMention[];
 }
 
 /**
@@ -919,6 +980,12 @@ export type SignUpRefusal = "closed" | "full";
 /** Why someone can't be called a name: it's an agent's, or it has a word Blocked words keeps out. */
 export type NameRefusal = "agent's name" | "blocked words";
 
+/**
+ * Why a room can't go in the section New room or its settings choose: it isn't there, a new one is an
+ * administrator's to make, there are as many as there can be, or its name has a word Blocked words keeps out.
+ */
+export type SectionRefusal = "no such section" | "new sections administrators only" | "too many sections" | "blocked words";
+
 /** What a room's events answer: what the room is to deliver, and the version of the blocked words (`blockedWords`). */
 export type RoomEventAnswer = RoomEventDeliveries & { blockedWords: string };
 
@@ -953,6 +1020,34 @@ export interface NewResetCode {
   code: string;
   digest: string;
 }
+
+/**
+ * What asking for a code to sign in with Memberful came to: "asked", whatever Ember goes on to email, if
+ * anything, "off" while Ember doesn't offer Sign in with Memberful, or lacks its site's API key, "limited"
+ * past the network's limit, and "unsendable" while Ember can't send email.
+ */
+export type MemberfulCodeAsk = "asked" | "off" | "limited" | "unsendable";
+
+/**
+ * What signing in with a code Ember emailed a Memberful member came to, but for whom it signed in and why
+ * signing in with Memberful refused them (`signInElsewhere`): "limited" past sign-in's limit, "wrong" for
+ * a code that doesn't work, whatever the reason, "nobody" once Memberful has no member with its address,
+ * and "unchecked" while Memberful can't be asked, which leaves the code working.
+ */
+export type MemberfulCodeOutcome = Me | "joined" | MemberfulRefusal | "limited" | "wrong" | "nobody" | "unchecked";
+
+/**
+ * What asking for a code to connect a Memberful account from your profile came to: what asking for one
+ * to sign in with does, but "unneeded" in place of "off" once Memberful isn't members only, as connecting
+ * on Memberful's page says it.
+ */
+export type MemberfulConnectionCodeAsk = Exclude<MemberfulCodeAsk, "off"> | "unneeded";
+
+/**
+ * What connecting a Memberful account from your profile with a code came to: your profile once it's
+ * connected, or why connecting refused it (`connectElsewhere`), or as signing in with a code says why not.
+ */
+export type MemberfulConnectionCodeOutcome = YourProfile | MemberfulRefusal | "limited" | "wrong" | "nobody" | "unchecked";
 
 /**
  * What Send me a test email came to: the address it went to, or why it wasn't sent, with the status that
@@ -1136,6 +1231,13 @@ const yourApp = ({ appId, appName, signedIn }: OwnAppSignIn): YourApp => ({
 /** Whether `app` is still asked where it was `at`, as the same account: what its server answered then is still about it. */
 const isAskedAt = (app: StoredApp, at: AskedAt) => app.url === at.url && app.sealedToken === at.sealedToken && (app.signedIn?.at ?? null) === at.signedInAt;
 
+/**
+ * Whether `changes` would move `app`, which keeps a token, to another address without the token given
+ * again: a token goes only to the address it was given for, so the change is refused.
+ */
+export const movesItsToken = (app: { url: string; sealedToken: string | null }, changes: AppChanges) =>
+  changes.url !== undefined && changes.url !== app.url && changes.token === undefined && app.sealedToken !== null;
+
 /** The access token of a sign-in to an app, or null once it has ended, with when the app was signed in to as that token is its: null for an app that's gone. */
 interface SignInKey {
   key: Key | null;
@@ -1251,6 +1353,7 @@ export class Workspace extends DurableObject<Env> {
   private readonly signUps = new AddressLimit(SIGN_UPS_PER_ADDRESS, SIGN_UP_WINDOW_MS);
   private readonly emailLinkAsks = new AddressLimit(EMAIL_LINKS_PER_NETWORK, EMAIL_ASK_WINDOW_MS);
   private readonly passwordResetAsks = new AddressLimit(PASSWORD_RESETS_PER_NETWORK, EMAIL_ASK_WINDOW_MS);
+  private readonly memberfulCodeAsks = new AddressLimit(PASSWORD_RESETS_PER_NETWORK, EMAIL_ASK_WINDOW_MS);
   private readonly unfurls = new FixedWindowLimit(UNFURLS, UNFURL_WINDOW_MS);
   private readonly outsideRegistrations = new AddressLimit(OUTSIDE_REGISTRATIONS_PER_ADDRESS, OUTSIDE_REGISTRATION_WINDOW_MS);
   private readonly outsideSends = new FixedWindowLimit(OUTSIDE_SENDS_PER_MINUTE, 60_000);
@@ -1276,12 +1379,15 @@ export class Workspace extends DurableObject<Env> {
    */
   private lastResetCode: Promise<unknown> = Promise.resolve();
   /**
-   * The links to join with on their way to each address, by the address as storage compares it
-   * (`asStored`): how many, and the last of them, which the next one for that address waits for, so that
-   * an address's links are emailed, and kept, in the order the Workspace was asked for them, while another
-   * address's never wait for them (see `emailJoinLink`). An address is forgotten once its last link has gone.
+   * The emails on their way to each address, links to join with and codes to sign in with Memberful, by
+   * the address as storage compares it (`asStored`): how many, and the last of them, which the next one
+   * for that address waits for, so that an address's emails are sent, and what they hold kept, in the
+   * order the Workspace was asked for them, while another address's never wait for them (see
+   * `emailInTurn`). An address is forgotten once its last email has gone.
    */
-  private readonly emailingLinks = new Map<string, { asked: number; last: Promise<unknown> }>();
+  private readonly emailsOnTheirWay = new Map<string, { asked: number; last: Promise<unknown> }>();
+  /** The query that finds a member by email address at the Memberful site, with the site and API key it was found with (`memberfulMemberWith`). */
+  private memberByEmail: (MemberfulApi & { query: string }) | null = null;
   /** The last report being handled, which the next one waits for (see `handleReport`). */
   private lastReportHandling: Promise<unknown> = Promise.resolve();
   /** How many changes have queued revocations, which `afterQueuing` compares to see whether its change did. */
@@ -1318,7 +1424,8 @@ export class Workspace extends DurableObject<Env> {
    * Lets in a tab's workspace socket, which the Worker sends on with the credentials of the request
    * for it, if they sign someone in. Like a room's, it's tagged with its person and its session, so
    * signing out can find it, and keeps whether its tab is shown, as its address says, and in use, as it
-   * counts until the tab says otherwise (`Presence`).
+   * counts until the tab says otherwise (`Presence`). One whose address says its tab is in an app that
+   * shows notifications itself is tagged so too, and sent them (`notify`).
    */
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("Expected a WebSocket upgrade", { status: 426 });
@@ -1327,9 +1434,9 @@ export class Workspace extends DurableObject<Env> {
     const session = await this.session(credentials);
     if (!session) return Response.json({ error: "Sign in first" }, { status: 401 });
 
-    const { visible } = parseWorkspaceSocketParams(urlOf(request).searchParams);
+    const { visible, notifications } = parseWorkspaceSocketParams(urlOf(request).searchParams);
     const { 0: client, 1: server } = new WebSocketPair();
-    this.ctx.acceptWebSocket(server, [session.user.id, sessionTag(session.id)]);
+    this.ctx.acceptWebSocket(server, [session.user.id, sessionTag(session.id), ...(notifications ? [NOTIFYING_TAG] : [])]);
     this.presence.connected(server, session.user.id, visible);
     // On D1, signing out can end the session while the check above reads it, and close the session's
     // sockets before this one is among them. Now that it is, checking again settles it: the session
@@ -1652,12 +1759,23 @@ export class Workspace extends DurableObject<Env> {
    */
   async changeAccount(
     credentials: Credentials,
-    { name, tagline, settings, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords }: AccountChanges,
+    { name, tagline, settings, huddleVideo, customDomain, navigationIcons, emailFrom, emailDomains, blockedWords }: AccountChanges,
     host: string,
   ): Promise<Account | AccountRefusal | "forbidden" | null> {
     return this.administerAccount(credentials, async (account) => {
       // Only what differs is written.
-      const { hideTranslationButtons, restrictRoomCreation, huddleCameras, huddleScreens, joinLink, openSignUp, emailDomainSignUp } = settings ?? {};
+      const {
+        hideTranslationButtons,
+        restrictRoomCreation,
+        restrictChannelMentions,
+        restrictEveryoneMention,
+        warnBeforeNotifying,
+        huddleCameras,
+        huddleScreens,
+        joinLink,
+        openSignUp,
+        emailDomainSignUp,
+      } = settings ?? {};
       const memberful = memberfulChange(account, settings ?? {});
       const ssoSwitches = ssoChange(account, settings ?? {});
       const icons = changedNavigationIcons(account.navigationIcons, navigationIcons ?? {});
@@ -1668,8 +1786,12 @@ export class Workspace extends DurableObject<Env> {
         ...(tagline !== undefined && tagline !== account.tagline && { tagline }),
         ...(hideTranslationButtons !== undefined && hideTranslationButtons !== account.hideTranslationButtons && { hideTranslationButtons }),
         ...(restrictRoomCreation !== undefined && restrictRoomCreation !== account.restrictRoomCreation && { restrictRoomCreation }),
+        ...(restrictChannelMentions !== undefined && restrictChannelMentions !== account.restrictChannelMentions && { restrictChannelMentions }),
+        ...(restrictEveryoneMention !== undefined && restrictEveryoneMention !== account.restrictEveryoneMention && { restrictEveryoneMention }),
+        ...(warnBeforeNotifying !== undefined && warnBeforeNotifying !== account.warnBeforeNotifying && { warnBeforeNotifying }),
         ...(huddleCameras !== undefined && huddleCameras !== account.huddleCameras && { huddleCameras }),
         ...(huddleScreens !== undefined && huddleScreens !== account.huddleScreens && { huddleScreens }),
+        ...(huddleVideo !== undefined && huddleVideo !== account.huddleVideo && { huddleVideo }),
         ...(moving && { customDomain }),
         ...(!sameDomains(otherAddresses, account.otherAddresses) && { otherAddresses }),
         ...(joinLink !== undefined && joinLink !== account.joinLink && { joinLink }),
@@ -2354,13 +2476,19 @@ export class Workspace extends DurableObject<Env> {
    * told on every tab they have open, where it rings. Nobody else is told, so nobody hears of a room they
    * aren't in, and nothing is kept of an invitation. Whoever of them has Ember in view nowhere, with no tab open or
    * none of them shown, is pushed it too, while Web Push is on: this answers their pushes, for the room
-   * to send, none of them to a guest while `EMBER_GUEST_SIGN_IN` doesn't let guests stay signed in.
+   * to send, none of them to a guest while `EMBER_GUEST_SIGN_IN` doesn't let guests stay signed in. Those
+   * of them with an app open that shows notifications itself are sent its notification there, whether or
+   * not Web Push is on.
    */
   async inviteToHuddle(roomId: RoomId, by: UserId, userIds: UserId[]): Promise<InvitationPush[]> {
     const invited = await this.store.huddleInvitees(roomId, by, userIds);
     this.tell(invited, { type: "huddle.invited", roomId, by });
     const away = invited.filter((userId) => !this.presence.inView(userId));
-    if (away.length === 0 || !(await webPush(this.env)).on) return [];
+    if (away.length === 0) return [];
+    const notifying = new Set(this.notifyingIds());
+    const notified = away.filter((userId) => notifying.has(userId));
+    if (notified.length > 0) this.notify(await this.store.invitationNotifications(roomId, by, notified, guestSignIn(this.env)));
+    if (!(await webPush(this.env)).on) return [];
     return this.store.invitationPushes(roomId, by, away, guestSignIn(this.env));
   }
 
@@ -2960,17 +3088,28 @@ export class Workspace extends DurableObject<Env> {
    * is dropped, so that asks for an address the provider is slow with, or refuses, can't pile up.
    */
   emailJoinLink(emailAddress: string, domain: string, link: NewEmailLink, origin: string): void {
+    this.emailInTurn(emailAddress, () => this.sendJoinLink(emailAddress, domain, link, origin), "Could not email a link to join");
+  }
+
+  /**
+   * Has `send` email `emailAddress`, in turn with the other emails on their way to the address, and
+   * without waiting for another address's, as none did when each ask waited for its own, logging
+   * `failure` with whatever goes wrong. No more are on their way to an address at once than it's emailed
+   * in an hour, since no more of them could be sent: one past that is dropped, so that asks for an
+   * address the provider is slow with, or refuses, can't pile up.
+   */
+  private emailInTurn(emailAddress: string, send: () => Promise<void>, failure: string): void {
     const address = asStored(emailAddress);
-    const line = this.emailingLinks.get(address) ?? { asked: 0, last: Promise.resolve() };
+    const line = this.emailsOnTheirWay.get(address) ?? { asked: 0, last: Promise.resolve() };
     if (line.asked >= EMAILS_PER_ADDRESS) return;
     line.asked++;
     line.last = line.last
-      .then(() => this.sendJoinLink(emailAddress, domain, link, origin))
-      .catch((error: unknown) => console.error("Could not email a link to join", error))
+      .then(send)
+      .catch((error: unknown) => console.error(failure, error))
       .finally(() => {
-        if (--line.asked === 0) this.emailingLinks.delete(address);
+        if (--line.asked === 0) this.emailsOnTheirWay.delete(address);
       });
-    this.emailingLinks.set(address, line);
+    this.emailsOnTheirWay.set(address, line);
     this.ctx.waitUntil(line.last);
   }
 
@@ -3226,7 +3365,8 @@ export class Workspace extends DurableObject<Env> {
    * a username made from it (`firstFreeUsername`), which answers "joined".
    * Accounts are linked by the issuer and the member's id there, never matched by email address, but for
    * one the single sign-on provider says it verified, while the Single sign-on card says to go by those,
-   * which links whoever here has it, once, if only one person does (`linkVerifiedEmail`).
+   * or one a code Ember emailed proved the Memberful member's, which links whoever here has it, once, if
+   * only one person does, who proved it theirs here too (`linkVerifiedEmail`).
    * What it said of their membership, as of `readAt`, is gone by as a check's is (`settleMembership`),
    * unless the Workspace has gone by a newer read: a member whose membership has lapsed, or who is in no
    * group the card lets in, is suspended, their sessions elsewhere ending, and one whose membership is
@@ -3321,14 +3461,16 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Links `member`'s account at the single sign-on provider `issuer` to whoever here has the email address
-   * the provider says it verified, while the Single sign-on card says to go by those, as signing in for
-   * the first time does (`signInElsewhere`), answering whom it linked, as signing in finds them.
+   * Links `member`'s account at `issuer`, which `via` signs in with, to whoever here has the email address
+   * verified as theirs, as signing in for the first time does (`signInElsewhere`): one the single sign-on
+   * provider says it verified, while the Single sign-on card says to go by those, or one a code Ember
+   * emailed proved the Memberful member's (`signInWithMemberfulCode`). Answers whom it linked, as signing
+   * in finds them.
    */
   private async linkVerifiedEmail(via: SignInElsewhere, issuer: string, member: MemberElsewhere, readAt: number, otherWays: OtherWays): Promise<LinkedPerson | null> {
-    if (via !== "sso" || !member.emailVerified || member.emailAddress === null) return null;
-    if (!(await this.ssoProvider())?.linksVerifiedEmails) return null;
-    const userId = await this.store.linkVerifiedEmail(linkedAccountOf(issuer, member), member.emailAddress, readAt, new Date().toISOString());
+    if (!member.emailVerified || member.emailAddress === null) return null;
+    if (via === "sso" && !(await this.ssoProvider())?.linksVerifiedEmails) return null;
+    const userId = await this.store.linkVerifiedEmail(linkedAccountOf(issuer, member), via, member.emailAddress, readAt, new Date().toISOString());
     return userId === null ? null : this.store.linkedPerson(issuer, member.id, otherWays);
   }
 
@@ -3936,20 +4078,178 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Emails a code to sign in with, the one `code` holds, to `emailAddress`, while the Memberful site that
+   * `api` asks has a member with it, from the workspace's From address, while Ember offers Sign in with
+   * Memberful there. Asks from `ip` count against the network's limit while they're `limited`, as they
+   * are while Ember lacks Turnstile's keys. It answers "asked" before Memberful is asked anything, and
+   * whether or not it has a member with the address, so that neither the answer nor how soon it comes
+   * says who's a member: only the email does, which only the address's owner reads (`emailMemberfulCode`).
+   */
+  async askForMemberfulCode(ip: string, emailAddress: string, code: NewResetCode, api: MemberfulApi | null, limited: boolean): Promise<MemberfulCodeAsk> {
+    const account = await this.joinableAccount();
+    const sending = account && (await this.emailSender(account));
+    if (!account || !sending) return "unsendable";
+    if (api === null || !(await this.offersMemberfulSignIn(api.site))) return "off";
+    if (limited && !this.memberfulCodeAsks.attempt(ip)) return "limited";
+    const email = memberfulCodeEmail(emailAddress, account.name, code.code);
+    const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulCode(kept);
+    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to sign in with Memberful");
+    return "asked";
+  }
+
+  /**
+   * Emails `email`, which holds the code whose digest is `codeDigest`, to `emailAddress`, with `sending`,
+   * once the Memberful site that `api` asks finds a member with the address, unless it's been emailed as
+   * often as it is in an hour, whoever asked, when Memberful isn't asked either, and `keep`s the code once
+   * the provider has taken the email, in place of any sent before, for that site. An email the provider
+   * refuses reaches nobody, so it isn't counted, and changes no code.
+   */
+  private async emailMemberfulCode(
+    emailAddress: string,
+    email: Email,
+    codeDigest: string,
+    api: MemberfulApi,
+    sending: { sender: Sender; from: Mailbox },
+    keep: (code: SavedMemberfulCode) => Promise<void>,
+  ): Promise<void> {
+    // Counting is left until Memberful finds a member, so an address nobody there has writes nothing.
+    if ((await this.store.emailRequestsOf(emailAddress, new Date(Date.now() - EMAIL_ASK_WINDOW_MS).toISOString())) >= EMAILS_PER_ADDRESS) return;
+    const member = await this.memberfulMemberWith(api, emailAddress);
+    if (member === null || member === "nobody") return;
+    const now = Date.now();
+    const { count, countedSince } = await this.store.countEmailRequest(emailAddress, new Date(now).toISOString(), new Date(now - EMAIL_ASK_WINDOW_MS).toISOString());
+    // The count is of the emails sent, or being sent, so that one the provider refuses frees a place.
+    if (count > EMAILS_PER_ADDRESS) return this.store.uncountEmailRequest(emailAddress, countedSince);
+    if ((await sendEmail(sending.sender, sending.from, email)) !== null) return this.store.uncountEmailRequest(emailAddress, countedSince);
+    const [createdAt, expiresAt] = [new Date(now).toISOString(), new Date(now + MEMBERFUL_CODE_MS).toISOString()];
+    await keep({ emailAddress, codeDigest, site: api.site, createdAt, expiresAt });
+  }
+
+  /**
+   * Signs in the member of the Memberful site that `api` asks who has `emailAddress`, with the code Ember
+   * emailed them, whose digest is `codeDigest`, as signing in on Memberful's page does
+   * (`signInElsewhere`), with the session `tokenDigest` names. The try counts against sign-in's limit
+   * from `ip`, then against the code, and Memberful is asked who has the address only once the code is
+   * right, which spends it, unless Memberful can't be asked. A code emailed for another site than `api`'s,
+   * as before an administrator gave Ember another site's keys, answers "failed". The code proves the
+   * address is the member's, so it links them to whoever here proved it theirs too, by joining with a
+   * link emailed to it, where signing in on Memberful's page asks them for their password
+   * (`linkVerifiedEmail`).
+   */
+  async signInWithMemberfulCode(ip: string, emailAddress: string, codeDigest: string, api: MemberfulApi, tokenDigest: string, client: Client): Promise<MemberfulCodeOutcome> {
+    if (!this.signInAttempts.attempt(ip)) return "limited";
+    const kept = await this.store.tryMemberfulCode(emailAddress, new Date().toISOString());
+    if (kept === null || !(await isToken(codeDigest, kept.codeDigest))) return "wrong";
+    if (kept.site !== api.site) return "failed";
+    // What Memberful says of the member is as of now, as signing in on its page reads it once it began.
+    const readAt = Date.now();
+    const member = await this.memberfulMemberWith(api, emailAddress);
+    if (member === null) return "unchecked";
+    if (!(await this.store.spendMemberfulCode(emailAddress, codeDigest, new Date().toISOString()))) return "wrong";
+    if (member === "nobody") return "nobody";
+    // The code proves the address is theirs, which Memberful's word alone doesn't.
+    return this.signInElsewhere("memberful", api.site, { ...member, emailVerified: true }, readAt, tokenDigest, client, NOTHING_KEPT);
+  }
+
+  /**
+   * Emails a code to connect a Memberful account with, the one `code` holds, to `emailAddress`, for the
+   * person `connecting` is for, whose password the Worker checked (`connectionCheck`), once the Memberful
+   * site that `api` asks finds a member with the address, from the workspace's From address, while
+   * Memberful is members only. Every ask from `ip` counts against the network's limit, as asking on the
+   * sign-in page does while Ember lacks Turnstile's keys, since no check of the sort guards the profile. It
+   * answers "asked" before Memberful is asked anything, as the sign-in page's ask does (`emailMemberfulCode`).
+   */
+  async askForMemberfulConnectionCode(connecting: Connecting, ip: string, emailAddress: string, code: NewResetCode, api: MemberfulApi): Promise<MemberfulConnectionCodeAsk> {
+    const account = await this.joinableAccount();
+    const sending = account && (await this.emailSender(account));
+    if (!account || !sending) return "unsendable";
+    if (!rulesOf(account, "memberful").only) return "unneeded";
+    if (!this.memberfulCodeAsks.attempt(ip)) return "limited";
+    const email = memberfulConnectionCodeEmail(emailAddress, account.name, code.code);
+    // Kept for them only while their password is the one that checked out, as a connection started on Memberful's page is.
+    const keep = (kept: SavedMemberfulCode) => this.store.saveMemberfulConnectionCode({ ...kept, ...connecting });
+    this.emailInTurn(emailAddress, () => this.emailMemberfulCode(emailAddress, email, code.digest, api, sending, keep), "Could not email a code to connect Memberful");
+    return "asked";
+  }
+
+  /**
+   * Connects the account of the person `credentials` signs in to the member of the Memberful site that
+   * `api` asks who has `emailAddress`, with the code Ember emailed the address for them, whose digest is
+   * `codeDigest`, as connecting on Memberful's page does once Memberful sends the browser back
+   * (`connectElsewhere`), keeping them signed in, and answers their profile then. The try counts against
+   * sign-in's limit from `ip`, then against the code, which works only for the address it was emailed to,
+   * and Memberful is asked who has the address only once the code is right, which spends it, unless
+   * Memberful can't be asked. The code connects nothing once their password isn't the one that checked out
+   * as they asked for it, as a reset leaves it. Null without a valid session.
+   */
+  async connectMemberfulWithCode(
+    credentials: Credentials,
+    ip: string,
+    emailAddress: string,
+    codeDigest: string,
+    api: MemberfulApi,
+    client: Client,
+  ): Promise<MemberfulConnectionCodeOutcome | null> {
+    if (!this.signInAttempts.attempt(ip)) return "limited";
+    const session = await this.session(credentials);
+    if (!session) return null;
+    const userId = session.user.id;
+    const kept = await this.store.tryMemberfulConnectionCode(userId, emailAddress, new Date().toISOString());
+    if (kept === null || !(await isToken(codeDigest, kept.codeDigest))) return "wrong";
+    if (kept.site !== api.site) return "failed";
+    // What Memberful says of the member is as of now, as connecting on its page reads it once it began.
+    const readAt = Date.now();
+    const member = await this.memberfulMemberWith(api, emailAddress);
+    if (member === null) return "unchecked";
+    if (!(await this.store.spendMemberfulConnectionCode(userId, codeDigest, new Date().toISOString()))) return "wrong";
+    if (member === "nobody") return "nobody";
+    const connected = await this.connectElsewhere("memberful", api.site, member, readAt, { userId, passwordDigest: kept.passwordDigest }, null, client, NOTHING_KEPT);
+    // Without a session to start, it answers "connected" once it has connected them.
+    if (typeof connected === "string" && connected !== "connected") return connected;
+    return this.profile(credentials);
+  }
+
+  /**
+   * Who has `emailAddress` at the Memberful site that `api` asks, as its admin API finds them
+   * (`memberWithEmail`), with the query its schema has for that, which is read once for the site and its
+   * API key (`memberByEmailQuery`): the member, "nobody", or null while Memberful can't say.
+   */
+  private async memberfulMemberWith(api: MemberfulApi, emailAddress: string): Promise<MemberfulMember | "nobody" | null> {
+    const known = this.memberByEmail;
+    const query = known?.site === api.site && known.apiKey === api.apiKey ? known.query : await memberByEmailQuery(api);
+    if (query === null) return null;
+    this.memberByEmail = { ...api, query };
+    return memberWithEmail(api, query, emailAddress);
+  }
+
+  /**
    * The sidebar of the person `credentials` signs in: the rooms they're in, the ones they've starred and
    * the shared order of the rest, with the welcome card's invitation if they're an administrator in the
+<<<<<<< HEAD
    * workspace's first room who hasn't dismissed the card, the people it suggests for DMs, and the huddles
    * going on in their rooms, which of a huddle's sounds they hear, once they've turned one off, and for
    * an administrator, how many open reports they see. A guest of one room, who starts no DM, is
    * suggested nobody, whose names would be none of theirs to have. Null without a valid session.
+=======
+   * workspace's first room who hasn't dismissed the card, the huddles going on in their rooms, which of
+   * a huddle's sounds they hear, once they've turned one off, for an administrator, how many open
+   * reports they see, and the sections: every one for an administrator, or else the ones with a room of
+   * theirs. Null without a valid session.
+>>>>>>> ember/v0.6.1
    */
   async sidebar(credentials: Credentials): Promise<Sidebar | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
+<<<<<<< HEAD
     const [{ rooms, favorites, sharedOrder, suggestions, huddles, blocks, huddleSounds, invitationRoomId, openReports }, account, stay] = await Promise.all([
       this.store.roomsFor(user.id),
       this.joinableAccount(),
       this.stayOf(user.id),
+=======
+    const [{ rooms, favorites, sharedOrder, sections, huddles, blocks, huddleSounds, invitationRoomId, openReports }, account] = await Promise.all([
+      this.store.roomsFor(user.id),
+      this.joinableAccount(),
+>>>>>>> ember/v0.6.1
     ]);
     const invited = invitationRoomId !== null && rooms.some((room) => room.id === invitationRoomId);
     const invitation = account && invited ? { roomId: invitationRoomId, joinCode: account.joinCode } : null;
@@ -3957,8 +4257,13 @@ export class Workspace extends DurableObject<Env> {
       rooms,
       favorites,
       sharedOrder,
+<<<<<<< HEAD
       invitation,
       suggestions: stay ? [] : suggestions,
+=======
+      ...(sections.length > 0 && { sections }),
+      invitation,
+>>>>>>> ember/v0.6.1
       huddles,
       blocks,
       ...(!hearsAllHuddleSounds(huddleSounds) && { huddleSounds }),
@@ -3983,6 +4288,25 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Pauses the notifications of the person `credentials` signs in until `until`, an ISO time, or resumes
+   * them with null, as Slack's Do Not Disturb does: nothing is pushed to them, nor does an invitation into
+   * a huddle ring for them, until then. Everyone's tabs hear of it as the people directory lists them, as
+   * theirs do. Answers them as it lists them then, or null without a valid session. It's one change at a
+   * time, so that the last a tab hears of is the last kept.
+   */
+  async pauseNotifications(credentials: Credentials, until: string | null): Promise<DirectoryUser | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.oneAtATime(async () => {
+      const person = await this.store.pauseNotifications(user.id, until);
+      if (!person) return null;
+      const listed = await this.directoryUser(person);
+      this.broadcast({ type: "user.updated", user: listed });
+      return listed;
+    });
+  }
+
+  /**
    * Dismisses the welcome card for the person `credentials` signs in, for good: their sidebar, on any
    * device, has no invitation from then on, and every tab of theirs hears so. Only administrators are
    * shown the card, but anyone may dismiss it, since that changes nothing but what they're shown.
@@ -3998,19 +4322,107 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Puts the rooms in the sidebar of the administrator `credentials` signs in, DMs aside, in the shared
-   * order in the order `roomIds` lists them, answering the rooms they're in that it ranks, in its order:
-   * "forbidden" unless they're an administrator and every room is one they could order, or null without
-   * a valid session. Every sidebar loads again, its own included.
+   * order in the order `layout` lists them, and when it has sections, puts them in its order and each of
+   * those rooms in the section that lists it, or in none, answering the rooms they're in that the order
+   * ranks, in its order, and every section: "forbidden" unless they're an administrator and every room is
+   * one they could order, or null without a valid session. Every sidebar loads again, its own included.
    */
-  async setSharedOrder(credentials: Credentials, roomIds: RoomId[]): Promise<RoomId[] | "forbidden" | null> {
+  async setSharedOrder(credentials: Credentials, layout: RoomLayout): Promise<SavedRoomLayout | "forbidden" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.oneAtATime(async () => {
-      const sharedOrder = await this.store.setSharedOrder(user.id, roomIds);
-      if (!sharedOrder) return "forbidden";
+      const saved = await this.store.setSharedOrder(user.id, layout);
+      if (!saved) return "forbidden";
       this.broadcast({ type: "rooms.reordered" });
-      return sharedOrder;
+      return saved;
     });
+  }
+
+  /**
+   * Makes a section named `name`, after the others, as the administrator `credentials` signs in,
+   * answering it: "forbidden" unless they're an administrator, "taken" when a section has that name,
+   * "too many sections" when there are `MAX_SECTIONS`, "blocked words" for a name with a word Blocked
+   * words keeps out, or null without a valid session. Every administrator's sidebar, which has every
+   * section, loads again.
+   */
+  async makeSection(credentials: Credentials, name: string): Promise<Section | "forbidden" | "taken" | "too many sections" | "blocked words" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.oneAtATime(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
+      const { section: named, count } = await this.store.sectionNamed(name);
+      if (named) return "taken";
+      if (count >= MAX_SECTIONS) return "too many sections";
+      if (await this.hasBlockedWord(name)) return "blocked words";
+      const section = { id: sortableId(), name };
+      // One change at a time, nothing makes a section between reading them and making this one.
+      await this.store.makeSection(section, new Date().toISOString());
+      this.tell(await this.store.administratorIds(), { type: "rooms.reordered" });
+      return section;
+    });
+  }
+
+  /**
+   * Renames section `id` to `name` as the administrator `credentials` signs in, answering it: "forbidden"
+   * unless they're an administrator, "not found", "taken" when another section has that name, "blocked
+   * words" as for making one, or null without a valid session. Every sidebar loads again once it's
+   * renamed.
+   */
+  async renameSection(credentials: Credentials, id: SectionId, name: string): Promise<Section | "forbidden" | "not found" | "taken" | "blocked words" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.oneAtATime(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
+      if (await this.hasBlockedWord(name)) return "blocked words";
+      const renamed = await this.store.renameSection(id, name, new Date().toISOString());
+      if (renamed === "not found" || renamed === "taken") return renamed;
+      if (renamed === "renamed") this.broadcast({ type: "rooms.reordered" });
+      return { id, name };
+    });
+  }
+
+  /**
+   * Deletes section `id` as the administrator `credentials` signs in, leaving its rooms in none,
+   * answering "deleted": "forbidden" unless they're an administrator, "not found", or null without a
+   * valid session. Every sidebar loads again.
+   */
+  async deleteSection(credentials: Credentials, id: SectionId): Promise<"deleted" | "forbidden" | "not found" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.oneAtATime(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
+      if (!(await this.store.deleteSection(id))) return "not found";
+      this.broadcast({ type: "rooms.reordered" });
+      return "deleted";
+    });
+  }
+
+  /**
+   * The section `choice` puts a room in as `userId` chooses: a section that's there, or none, or the
+   * one with the name it gives, or else a new one with that name, last, which only an administrator can
+   * make, while there are fewer than `MAX_SECTIONS`, and not with a word Blocked words keeps out.
+   * Answers why not instead. A change one at a time with the others, it's there still when it's saved.
+   */
+  private async chosenSection(choice: SectionChoice, userId: UserId): Promise<ChosenSection | SectionRefusal> {
+    if (choice === null) return { section: null, made: false };
+    if (typeof choice === "string") {
+      const section = await this.store.section(choice);
+      return section ? { section, made: false } : "no such section";
+    }
+    const { section, count } = await this.store.sectionNamed(choice.name);
+    if (section) return { section, made: false };
+    if (!(await this.store.isAdministrator(userId))) return "new sections administrators only";
+    if (count >= MAX_SECTIONS) return "too many sections";
+    if (await this.hasBlockedWord(choice.name)) return "blocked words";
+    return { section: { id: sortableId(), name: choice.name }, made: true };
+  }
+
+  /**
+   * Has the sidebars of every administrator load again, once `chosen` has made a section, since they
+   * list every section, though the room it's made for isn't in theirs.
+   */
+  private async sectionMade(chosen: ChosenSection | null): Promise<void> {
+    if (chosen?.made) this.tell(await this.store.administratorIds(), { type: "rooms.reordered" });
   }
 
   /**
@@ -4258,17 +4670,17 @@ export class Workspace extends DurableObject<Env> {
    * Keeps `report`, made by `reporter` of someone named `subjectName`, unless they have an open report of
    * the same message or person. Then every tab of every active administrator but whoever it's of hears
    * how many reports are open, and their pushes say who reported whom, but to whoever made it, and those
-   * who've blocked them. Nobody else hears of it. Answers false, keeping nothing, once whoever it's of
-   * has deleted their account, which they can have since what it keeps of them was read.
+   * who've blocked them, as do their apps that show notifications themselves. Nobody else hears of it.
+   * Answers false, keeping nothing, once whoever it's of has deleted their account, which they can have
+   * since what it keeps of them was read.
    */
   private async keepReport(reporter: User, report: ReportToKeep, subjectName: string): Promise<boolean> {
-    const kept = await this.reports.keep(report);
+    const kept = await this.reports.keep(report, this.notifyingIds());
     if (!kept) return !(await this.reports.isDeletedAccount(report.subjectId));
     this.tellOpenReports(kept.open.filter(({ userId }) => userId !== report.subjectId));
-    if (kept.deliveries.length > 0) {
-      const payload = reportPayload(reporter.name, subjectName, report.subject, report.reason);
-      this.ctx.waitUntil(this.pushReport([{ payload, deliveries: kept.deliveries }], reporter.id));
-    }
+    const payload = reportPayload(reporter.name, subjectName, report.subject, report.reason);
+    if (kept.deliveries.length > 0) this.ctx.waitUntil(this.pushReport([{ payload, deliveries: kept.deliveries }], reporter.id));
+    this.notify([{ id: `report:${report.id}`, notification: payload, userIds: kept.notifiedIds }]);
     return true;
   }
 
@@ -4372,6 +4784,31 @@ export class Workspace extends DurableObject<Env> {
     }
   }
 
+  /** Who has an app open that shows notifications itself, whose workspace sockets there are tagged so, after their person. */
+  private notifyingIds(): UserId[] {
+    return [...new Set(this.ctx.getWebSockets(NOTIFYING_TAG).map((socket) => this.ctx.getTags(socket)[0] as UserId))];
+  }
+
+  /**
+   * Sends each of `notifications` on the workspace sockets of its people's apps that show notifications
+   * themselves, and on no other socket: their browsers are pushed it, as Web Push has it.
+   */
+  private notify(notifications: AppNotifications[]): void {
+    for (const { id, notification, userIds } of notifications) {
+      const data = JSON.stringify({ type: "notification", id, ...notification } satisfies WorkspaceServerFrame);
+      for (const userId of userIds) {
+        for (const socket of this.ctx.getWebSockets(userId)) {
+          if (!this.ctx.getTags(socket).includes(NOTIFYING_TAG)) continue;
+          try {
+            socket.send(data);
+          } catch {
+            // It has closed since, and its close handler has nothing to clean up.
+          }
+        }
+      }
+    }
+  }
+
   /** Sends `frame` on every workspace socket but those of `userIds`, whom each socket's tags name. */
   private tellAllBut(userIds: Iterable<UserId>, frame: WorkspaceServerFrame): void {
     const data = JSON.stringify(frame);
@@ -4409,19 +4846,25 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * Creates a room as the person `credentials` signs in: "forbidden" unless they may create rooms,
-   * "blocked words" for a name with a word Blocked words keeps out, or null without a valid session.
-   * Everyone it puts in sees it in their sidebars at once, and nobody else hears of it.
+   * Creates a room as the person `credentials` signs in, in the section it chooses, if any
+   * (`chosenSection`): "forbidden" unless they may create rooms, "blocked words" for a name with a word
+   * Blocked words keeps out, why the section is refused, or null without a valid session. Everyone it
+   * puts in sees it in their sidebars at once, under its section, and nobody else hears of it.
    */
-  async createRoom(credentials: Credentials, room: NewRoom): Promise<SharedRoom | "forbidden" | "blocked words" | null> {
+  async createRoom(credentials: Credentials, room: NewRoom): Promise<SharedRoom | "forbidden" | "blocked words" | SectionRefusal | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
-    if (!(await this.mayCreateRoomsAs(user.id))) return "forbidden";
-    if (await this.hasBlockedWord(room.name)) return "blocked words";
-    const created: SharedRoom = { id: sortableId(), kind: room.kind, name: room.name, icon: room.icon || null };
-    const memberIds = await this.store.createRoom(created, user.id, room.kind === "closed" ? room.memberIds : null, new Date().toISOString());
-    this.tell(memberIds, { type: "room.saved", room: created });
-    return created;
+    return this.oneAtATime(async () => {
+      if (!(await this.mayCreateRoomsAs(user.id))) return "forbidden";
+      if (await this.hasBlockedWord(room.name)) return "blocked words";
+      const chosen = room.section === undefined ? null : await this.chosenSection(room.section, user.id);
+      if (typeof chosen === "string") return chosen;
+      const created: SharedRoom = { id: sortableId(), kind: room.kind, name: room.name, icon: room.icon || null };
+      const memberIds = await this.store.createRoom(created, user.id, room.kind === "closed" ? room.memberIds : null, chosen, new Date().toISOString());
+      this.tell(memberIds, { type: "room.saved", room: created, ...(chosen?.section && { section: chosen.section }) });
+      await this.sectionMade(chosen);
+      return created;
+    });
   }
 
   /**
@@ -4452,13 +4895,16 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
-   * What the New room forms list, everyone active who can be put in a room, for the person `credentials`
-   * signs in: "forbidden" unless they may create rooms, or null without a valid session.
+   * What the New room forms list, everyone active who can be put in a room and the sections, for the
+   * person `credentials` signs in: "forbidden" unless they may create rooms, or null without a valid
+   * session.
    */
   async newRoomForm(credentials: Credentials): Promise<NewRoomForm | "forbidden" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
-    return (await this.mayCreateRoomsAs(user.id)) ? { people: await this.store.activePeople() } : "forbidden";
+    if (!(await this.mayCreateRoomsAs(user.id))) return "forbidden";
+    const [people, sections] = await Promise.all([this.store.activePeople(), this.store.sectionOptions(user.id)]);
+    return { people, sections };
   }
 
   /**
@@ -4467,15 +4913,39 @@ export class Workspace extends DurableObject<Env> {
    * of one room's own room, since that's all they reach. "not found" unless they're in the room, or
    * null without a valid session.
    * the first page of the active people there whose names contain `query`, by name, but the AI agents
-   * kept for administrators, unless they're one. "not found" unless they're in the room, or null without
-   * a valid session.
+   * kept for administrators, unless they're one, and with `special`, the special mentions that notify the
+   * room from them whose names start with `query`. "not found" unless they're in the room, or null
+   * without a valid session.
    */
-  async mentionable(credentials: Credentials, roomId: RoomId | null, query: string): Promise<DirectoryEntry[] | "not found" | null> {
+  async mentionable(credentials: Credentials, roomId: RoomId | null, query: string, special = false): Promise<Mentionable | "not found" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     if (roomId !== null && !(await this.store.isMember(roomId, user.id))) return "not found";
+<<<<<<< HEAD
     if (roomId === null) roomId = (await this.stayOf(user.id))?.roomId ?? null;
     return this.store.mentionable(query, roomId, user.id);
+=======
+    const [people, notifying] = await Promise.all([this.store.mentionable(query, roomId, user.id), special && roomId !== null ? this.store.notifyingMentions(roomId, user.id) : []]);
+    return { people, specialMentions: notifying.filter((mention) => mention.startsWith(query.toLowerCase())) };
+  }
+
+  /**
+   * How many people are in room `roomId`, and how many of them, but the person `credentials` signs in,
+   * each special mention that would notify the room from them would notify, as their composer asks before
+   * sending one, @here's those active now: "not found" unless they're in the room, or null without a
+   * valid session.
+   */
+  async notified(credentials: Credentials, roomId: RoomId): Promise<NotifiedCounts | "not found" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    if (!(await this.store.isMember(roomId, user.id))) return "not found";
+    const [notifying, { everyone, active }] = await Promise.all([
+      this.store.notifyingMentions(roomId, user.id),
+      this.store.notifiedCounts(roomId, user.id, [...this.presence.active()]),
+    ]);
+    const mentions = Object.fromEntries(notifying.map((mention) => [mention, mention === "here" ? active : everyone]));
+    return { members: everyone + 1, mentions };
+>>>>>>> ember/v0.6.1
   }
 
   /**
@@ -4730,7 +5200,11 @@ export class Workspace extends DurableObject<Env> {
   private async deactivate({ id, name, username, bio, mood, role, agent, keptFor }: DirectoryEntry): Promise<DirectoryUser> {
     const now = Date.now();
     const removedAt = new Date(now).toISOString();
+<<<<<<< HEAD
     const removed = await this.directoryUser({ id, name, username, bio, mood, role, status: "deactivated", updatedAt: removedAt, agent, keptFor });
+=======
+    const removed = await this.directoryUser({ id, name, username, bio, role, status: "deactivated", updatedAt: removedAt, agent, keptFor, pausedUntil: null });
+>>>>>>> ember/v0.6.1
     // As when resetting a password, until the database says it queued nothing.
     let queued = true;
     try {
@@ -4811,7 +5285,11 @@ export class Workspace extends DurableObject<Env> {
         }
         if (person.accounts.length > 0) await this.forgetUnlinked();
         for (const { userId, blocks } of deletion.blockers) this.tell([userId], { type: "blocks.changed", blocks });
+<<<<<<< HEAD
         const deleted = { id: person.id, name: DELETED_PERSON_NAME, username: null, bio: null, mood: null, role: "member", status: "deactivated", updatedAt: deletedAt, agent: false, keptFor: null } as const;
+=======
+        const deleted = { id: person.id, name: DELETED_PERSON_NAME, username: null, bio: null, role: "member", status: "deactivated", updatedAt: deletedAt, agent: false, keptFor: null, pausedUntil: null } as const;
+>>>>>>> ember/v0.6.1
         this.broadcast({ type: "user.updated", user: await this.directoryUser(deleted) });
         // As many reports are open as before, but a Reports list loads them again on hearing so.
         if (deletion.reportsCleared) this.tellOpenReports(await this.reports.openByAdministrator());
@@ -5512,18 +5990,21 @@ export class Workspace extends DurableObject<Env> {
    * the server was, `askedAt`: "changed" once someone has saved another address or token meanwhile, as
    * the tools would be another server's, or the new address's token one it never took. An app that's
    * signed in to keeps its address, and takes no token, "signed in": its sign-in is to the server there.
+   * Another address without the token given again is "token stays", whatever the app was when the
+   * change was asked for (`movesItsToken`).
    */
   async changeApp(
     credentials: Credentials,
     appId: AppId,
     changes: AppChanges,
     reread: { read: StoredAppRead; askedAt: AskedAt } | null,
-  ): Promise<App | "changed" | "signed in" | "off" | "forbidden" | "not found" | null> {
+  ): Promise<App | "changed" | "signed in" | "token stays" | "off" | "forbidden" | "not found" | null> {
     return this.administerAgents(credentials, async (user) => {
       const app = await this.store.app(appId);
       if (!app) return "not found";
       if (app.signedIn && ((changes.url !== undefined && changes.url !== app.url) || changes.token !== undefined)) return "signed in";
       if (reread && !isAskedAt(app, reread.askedAt)) return "changed";
+      if (movesItsToken(app, changes)) return "token stays";
       const sealedToken = changes.token === undefined ? undefined : changes.token === "" ? null : await this.sealedAppToken(appId, changes.token);
       const read = reread && { read: reread.read, picks: picksChangedBy(appId, reread.read, await this.store.everyAgentsToolPicks()) };
       await this.store.changeApp(appId, { name: changes.name, url: changes.url, sealedToken, ...read, changedBy: user.id, now: new Date().toISOString() });
@@ -5743,6 +6224,15 @@ export class Workspace extends DurableObject<Env> {
    */
   async callDecider(roomId: RoomId, clickerId: UserId): Promise<{ member: User; administrator: boolean } | null> {
     return this.store.roomMember(roomId, clickerId);
+  }
+
+  /**
+   * `writerId` as they're named now, while they're in room `roomId`, for a message they scheduled there,
+   * which the room sends as theirs only then: null once they've left it, been removed from it, or can't
+   * sign in to Ember.
+   */
+  async scheduledWriter(roomId: RoomId, writerId: UserId): Promise<User | null> {
+    return (await this.store.roomMember(roomId, writerId))?.member ?? null;
   }
 
   /** Whether `agentId` is one tools are picked for: @ember, whether or not it has answered yet, or an agent. */
@@ -6005,8 +6495,13 @@ export class Workspace extends DurableObject<Env> {
    * Someone as the people directory lists them, with their avatar's address, and nothing else known of
    * them, such as their email address, whatever `person` brings.
    */
+<<<<<<< HEAD
   private async directoryUser({ id, name, username, bio, mood, role, status, updatedAt, agent, keptFor }: DirectoryEntry): Promise<DirectoryUser> {
     return (await directoryOf([{ id, name, username, bio, mood, role, status, updatedAt, agent, keptFor }], this.env.SESSION_SECRET))[0]!;
+=======
+  private async directoryUser({ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil }: DirectoryEntry): Promise<DirectoryUser> {
+    return (await directoryOf([{ id, name, username, bio, role, status, updatedAt, agent, keptFor, pausedUntil }], this.env.SESSION_SECRET))[0]!;
+>>>>>>> ember/v0.6.1
   }
 
   /** The profile of the person `credentials` signs in, or null without a valid session. */
@@ -6019,6 +6514,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** `person`'s profile, as their own profile page shows it to their `session`. */
   private async yourProfile(person: OwnProfileEntry, session: StoredSession): Promise<YourProfile> {
+<<<<<<< HEAD
     const { name, username, emailAddress, bio, mood, avatar, password, membershipNeeded } = person;
     const [{ avatarUrl }, account, hushedUntil, fields] = await Promise.all([
       this.directoryUser(person),
@@ -6027,6 +6523,14 @@ export class Workspace extends DurableObject<Env> {
       this.store.profileFieldsWithValues(person.id),
     ]);
     const elsewhere = session.guest ? null : { membersOnly: account?.memberfulSignIn ?? false, ssoOnly: account?.ssoSignIn ?? false, accounts: person.accounts };
+=======
+    const { name, username, emailAddress, bio, avatar, password, membershipNeeded } = person;
+    const [{ avatarUrl }, account] = await Promise.all([this.directoryUser(person), this.joinableAccount()]);
+    const membersOnly = account?.memberfulSignIn ?? false;
+    // As the sign-in page's code is offered (`Bootstrap.memberfulCodes`): while Ember can send email, and the Worker has the API key.
+    const memberfulCodes = account !== null && membersOnly && this.sendsEmail(account);
+    const elsewhere = session.guest ? null : { membersOnly, ssoOnly: account?.ssoSignIn ?? false, accounts: person.accounts, memberfulCodes };
+>>>>>>> ember/v0.6.1
     const [apps, outsideAi] = await Promise.all([this.yourApps(person.id, session.guest, account), this.yourOutsideAi(person.id, session.guest, account)]);
     return {
       transfer: { userId: person.id, sessionId: session.id, shownAt: Date.now() },
@@ -6276,14 +6780,20 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Makes `changes` to room `roomId` as the person `credentials` signs in, answering the room as it
    * is then: "not found" as for its settings, "forbidden" unless they can change it, "administrators
-   * only" for turning huddles on or off in it unless they're one, "blocked words" for a new name with
-   * a word Blocked words keeps out, though the name it has stays, or null without a valid session.
-   * Anyone it takes out of the room is told to reconnect, and finds it gone, and it leaves their
-   * sidebars. Everyone in it sees it as it is now in theirs, or, when only who's in it changed, the
-   * people it puts in do. A huddle going on in a room it turns huddles off in is left by each tab
-   * that hears so, and ends for whoever is in it still as the room next checks it (`huddlesIn`).
+   * only" for turning huddles on or off in it unless they're one, "mentions administrators only" for
+   * @channel, @here and @everyone likewise, "blocked words" for a new name with
+   * a word Blocked words keeps out, though the name it has stays, why the section it chooses is refused
+   * (`chosenSection`), or null without a valid session. Anyone it takes out of the room is told to
+   * reconnect, and finds it gone, and it leaves their sidebars. Everyone in it sees it as it is now in
+   * theirs, under its section, or, when only who's in it changed, the people it puts in do. A huddle
+   * going on in a room it turns huddles off in is left by each tab that hears so, and ends for whoever is
+   * in it still as the room next checks it (`huddlesIn`).
    */
-  async changeRoom(credentials: Credentials, roomId: RoomId, changes: RoomChanges): Promise<SharedRoom | "not found" | "forbidden" | "administrators only" | "blocked words" | null> {
+  async changeRoom(
+    credentials: Credentials,
+    roomId: RoomId,
+    changes: RoomChanges,
+  ): Promise<SharedRoom | "not found" | "forbidden" | "administrators only" | "mentions administrators only" | "blocked words" | SectionRefusal | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.closingSockets(async () => {
@@ -6291,42 +6801,49 @@ export class Workspace extends DurableObject<Env> {
       if (!found) return "not found";
       if (!found.canAdminister) return "forbidden";
       const allowed = found.room.huddles !== false;
-      // Huddles sent as they are turn nothing on or off, which anyone who can change the room may send.
+      const mentionsAllowed = found.room.channelMentions !== false;
+      // Switches sent as they are turn nothing on or off, which anyone who can change the room may send.
       if (changes.huddles !== undefined && changes.huddles !== allowed && !found.canChangeHuddles) return "administrators only";
+      if (changes.channelMentions !== undefined && changes.channelMentions !== mentionsAllowed && !found.canChangeChannelMentions) {
+        return "mentions administrators only";
+      }
       // Its settings send the name it has with every change.
       if (changes.name && changes.name !== found.room.name && (await this.hasBlockedWord(changes.name))) return "blocked words";
-      const { huddles: _, ...room } = found.room;
+      const chosen = changes.section === undefined ? null : await this.chosenSection(changes.section, user.id);
+      if (typeof chosen === "string") return chosen;
+      // Its settings send the section it's in with every change too, which moves it nowhere.
+      const moved = chosen && (chosen.made || chosen.section?.id !== found.section?.id) ? chosen : null;
+      const { huddles: _, channelMentions: __, ...room } = found.room;
       const changed: SharedRoom = {
         ...room,
         ...(changes.name && { name: changes.name }),
         ...(changes.kind && { kind: changes.kind }),
         ...(changes.icon !== undefined && { icon: changes.icon || null }),
         ...allowingHuddles(changes.huddles ?? allowed),
+        ...allowingChannelMentions(changes.channelMentions ?? mentionsAllowed),
       };
-      if (!changes.name && !changes.kind && changes.icon === undefined && changes.huddles === undefined) return changed;
+      const switched = changes.huddles !== undefined || changes.channelMentions !== undefined;
+      if (!changes.name && !changes.kind && changes.icon === undefined && !switched && !moved) return changed;
       const now = Date.now();
       // As when signing out, until the database says it queued nothing.
       let queued = changes.kind === "closed";
       let saved: SavedRoomChange;
       try {
-        saved = await this.store.changeRoom(roomId, changes, CloseCode.Reconnect, now, new Date(now).toISOString());
+        saved = await this.store.changeRoom(roomId, changes, moved, CloseCode.Reconnect, now, new Date(now).toISOString());
         queued = saved.removedIds.length > 0 || saved.madePrivate;
       } finally {
         if (queued) await this.revocationsQueued(now);
+        // The database may have queued telling the search index who can read it, though its answer was lost.
+        if (changes.kind) await this.wakeAt(now);
       }
-      this.tell(saved.removedIds, { type: "room.gone", roomId });
-      this.tell(saved.roomChanged ? saved.memberIds : saved.addedIds, { type: "room.saved", room: changed });
-      // Whoever it puts in has heard nothing of a huddle going on there.
-      const huddle = saved.addedIds.length > 0 ? await this.store.liveHuddle(roomId) : null;
-      if (huddle) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle });
-      // The shared order their sidebars have leaves out the rooms they weren't in, so they load it
-      // again.
-      if (saved.ranked) this.tell(saved.addedIds, { type: "rooms.reordered" });
+      await this.tellOfChange(roomId, changed, saved, saved.sectionChanged ? moved!.section : found.section);
+      await this.sectionMade(moved);
       return changed;
     });
   }
 
   /**
+<<<<<<< HEAD
    * Adds a guest of room `roomId`, named `name`, whose stay ends at `until`, for whoever `credentials`
    * signs in as: "not found" as for its settings, "forbidden" unless they can change the room, "taken"
    * for a name one of its guests stays under already, "agent's name" for a name that's an agent's, as
@@ -6417,6 +6934,56 @@ export class Workspace extends DurableObject<Env> {
   /** The stay of the person `userId` as one of the guests of one room, which bounds what they reach, or null while they have none. */
   private async stayOf(userId: UserId): Promise<{ roomId: RoomId } | null> {
     return this.store.guestStayOf(userId);
+=======
+   * Puts the people `change` names in private room `roomId`, and takes those it names out, as the person
+   * `credentials` signs in, leaving everyone else as they are, and answers the room: "not found" as for
+   * its settings, "forbidden" unless they can change it, "open" for a room open to everyone, or null
+   * without a valid session. As with changing the room, whoever it takes out is told to reconnect, and
+   * finds it gone, and the people it puts in see it in their sidebars.
+   */
+  async changeMembers(credentials: Credentials, roomId: RoomId, change: MembersChange): Promise<SharedRoom | "not found" | "forbidden" | "open" | null> {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.closingSockets(async () => {
+      const found = await this.store.roomToChange(roomId, user.id);
+      if (!found) return "not found";
+      if (!found.canAdminister) return "forbidden";
+      if (found.room.kind !== "closed") return "open";
+      if (change.addedIds.length === 0 && change.removedIds.length === 0) return found.room;
+      const now = Date.now();
+      // As when signing out, until the database says it queued nothing.
+      let queued = change.removedIds.length > 0;
+      let saved: SavedRoomChange;
+      try {
+        saved = await this.store.changeMembers(roomId, change, CloseCode.Reconnect, now, new Date(now).toISOString());
+        queued = saved.removedIds.length > 0;
+      } finally {
+        if (queued) await this.revocationsQueued(now);
+      }
+      await this.tellOfChange(roomId, found.room, saved, found.section);
+      return found.room;
+    });
+  }
+
+  /**
+   * Tells whoever a change to room `roomId` took out that it's gone, and everyone in it, or only those it
+   * put in where only who's in it changed, that it's `room` now, in `section`: with any huddle going on
+   * there, which the people it put in have heard nothing of, and the shared order, which their sidebars
+   * have left it out of.
+   */
+  private async tellOfChange(roomId: RoomId, room: SharedRoom, saved: SavedRoomChange, section: Section | null): Promise<void> {
+    this.tell(saved.removedIds, { type: "room.gone", roomId });
+    this.tell(saved.roomChanged || saved.sectionChanged ? saved.memberIds : saved.addedIds, {
+      type: "room.saved",
+      room,
+      ...((section || saved.sectionChanged) && { section }),
+    });
+    // Whoever it puts in has heard nothing of a huddle going on there.
+    const huddle = saved.addedIds.length > 0 ? await this.store.liveHuddle(roomId) : null;
+    if (huddle) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle });
+    // The shared order their sidebars have leaves out the rooms they weren't in, so they load it again.
+    if (saved.ranked) this.tell(saved.addedIds, { type: "rooms.reordered" });
+>>>>>>> ember/v0.6.1
   }
 
   /**
@@ -6504,31 +7071,63 @@ export class Workspace extends DurableObject<Env> {
   /**
    * Applies the events room `roomId` sends from its log, in order, with `viewerIds`, who is viewing the
    * room as it sends them: a new message marks the room unread for its members who aren't, in a DM
-   * counting it for them, and someone opening it clears their mark. Each event is applied once, however
-   * often it's sent. Whoever's mark or count changes hears of it on their workspace sockets, and nobody
-   * else does. A new message in a DM moves it to the top of everyone's DMs there, its author's too, and
-   * one call's messages move it once. It answers the bots' webhooks each new message is delivered to,
-   * the new messages @ember is to answer and, while Web Push is on, their pushes, for the room to send,
-   * none of them to a guest while `EMBER_GUEST_SIGN_IN` doesn't let guests stay signed in, and the
-   * version of the blocked words, which tells the room whether the list it keeps is still the latest.
+   * counting it for them, and in a room counting it for those it mentions or notifies, and someone opening
+   * it clears their mark. Each event is applied once, however often it's sent. Whoever's mark or count
+   * changes hears of it on their workspace sockets, and nobody else does. A new message in a DM moves it
+   * to the top of everyone's DMs there, its author's too, and one call's messages move it once. It
+   * answers the bots' webhooks each new message is delivered to, the new messages @ember is to answer
+   * and, while Web Push is on, their pushes, for the room to send, none of them to a guest while
+   * `EMBER_GUEST_SIGN_IN` doesn't let guests stay signed in, and the version of the blocked words, which
+   * tells the room whether the list it keeps is still the latest. Whoever a new message would be pushed
+   * to who has an app open that shows notifications itself is sent its notification there, whether or not
+   * Web Push is on.
    */
   async applyRoomEvents(roomId: RoomId, events: RoomEvent[], viewerIds: UserId[]): Promise<RoomEventAnswer> {
     const { version: blockedWords } = await this.blockedWordsNow();
     if (events.length === 0) return { pushes: [], webhooks: [], asks: [], blockedWords };
     const { on: pushing } = await webPush(this.env);
-    const { marks, active, pushes, webhooks, asks } = await this.store.applyRoomEvents(roomId, events, viewerIds, pushing, guestSignIn(this.env));
+    // @here notifies those who are active, as presence has them now, which pushes and counts its mentions.
+    const activeIds = events.some((event) => event.message?.notifies === "here") ? [...this.presence.active()] : [];
+    const applied = await this.store.applyRoomEvents(roomId, events, viewerIds, pushing, guestSignIn(this.env), activeIds, this.notifyingIds());
+    const { marks, active, pushes, notifications, webhooks, asks } = applied;
     for (const [userId, mark] of marks) this.tell([userId], mark === null ? { type: "room.read", roomId } : { type: "room.unread", roomId, ...mark });
     if (active) this.tell(active.userIds, { type: "room.active", roomId, at: active.at });
+    this.notify(notifications);
     return { pushes, webhooks, asks, blockedWords };
   }
 
   /**
+<<<<<<< HEAD
    * Whether push subscription `id` is still saved, for someone still active whose stay, if they're a
    * guest of one room, hasn't ended yet, as a room asks just before sending a push that waited its turn,
    * so that one banned, removed, suspended or whose stay has passed meanwhile gets none.
+=======
+   * Whether push subscription `id` is still saved, for someone still active, as a room asks just before
+   * sending a push that waited its turn, so that one banned, removed or suspended meanwhile gets none,
+   * nor one who has paused their notifications since.
+>>>>>>> ember/v0.6.1
    */
   async pushable(id: number): Promise<boolean> {
     return this.store.pushable(id, Date.now());
+  }
+
+  /**
+   * Sends pushes a room has no requests left for, as it sends its own: each once the Workspace has checked
+   * that it may still go, forgetting the subscriptions they find gone. A call is an invocation of its own,
+   * with requests of its own, so a room hands a big room's pushes over a call at a time.
+   */
+  async sendRoomPushes(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
+    const gone = await sendPushes(this.env, pushes, (id) => this.store.pushable(id));
+    if (gone.length > 0) await this.forgetPushSubscriptions(gone);
+  }
+
+  /**
+   * The special mentions that notify room `roomId` when `userId` makes them, for the room to say whom a
+   * message notifies: @here and @channel in a room that isn't a DM, from anyone but an AI agent, and
+   * @everyone too in an open room, from anyone but a guest.
+   */
+  async notifyingMentions(roomId: RoomId, userId: UserId): Promise<SpecialMention[]> {
+    return this.store.notifyingMentions(roomId, userId);
   }
 
   /**
@@ -6640,6 +7239,15 @@ export class Workspace extends DurableObject<Env> {
    */
   async mentionedPeople(ids: UserId[]): Promise<User[]> {
     return this.store.peopleWithIds(ids);
+  }
+
+  /**
+   * The rooms of `ids` that exist, but DMs, for a room naming the rooms a message mentions in its plain
+   * text: an open room by its name, and a private one as "private room", since not everyone who reads
+   * the text, in a notification or a search, is in it.
+   */
+  async mentionedRooms(ids: RoomId[]): Promise<MentionRoom[]> {
+    return (await this.store.mentionedRooms(ids)).map(({ id, name }) => ({ id, name: name ?? PRIVATE_ROOM_NAME }));
   }
 
   /**
@@ -6797,10 +7405,18 @@ export class Workspace extends DurableObject<Env> {
 
   /**
    * Whether room `roomId` is private by now, a DM or a private room, or gone, as an answer asks once it
-   * has searched the room, which may have been made private since the answer began (`roomSearch`).
+   * has read the room, which may have been made private since the answer began (`roomTools`).
    */
   async isPrivateRoom(roomId: RoomId): Promise<boolean> {
     return isPrivate(await this.store.roomKind(roomId));
+  }
+
+  /**
+   * The ids of the first few people named `name`, ignoring the case of ASCII letters, whose messages an
+   * answer's search of a room finds for it (`roomTools`), as a person's name is all its model knows of them.
+   */
+  async peopleNamed(name: string): Promise<UserId[]> {
+    return this.store.peopleNamed(name);
   }
 
   /**
@@ -6953,6 +7569,7 @@ export class Workspace extends DurableObject<Env> {
    * what it owes due for the next run, and the alarm is set all the same.
    */
   override async alarm(): Promise<void> {
+<<<<<<< HEAD
     try {
       const revocations = await this.deliverRevocations((now) => this.store.dueRevocations(now, DELIVERIES_PER_RUN));
       const purges = await this.deliverPurges(DELIVERIES_PER_RUN - revocations);
@@ -6971,6 +7588,15 @@ export class Workspace extends DurableObject<Env> {
     }
     // Reached whatever became of the sweep, so what's left due waits for an alarm that's set, rather
     // than for the next change to wake it.
+=======
+    const revocations = await this.deliverRevocations((now) => this.store.dueRevocations(now, DELIVERIES_PER_RUN));
+    const purges = await this.deliverPurges(DELIVERIES_PER_RUN - revocations);
+    const reindexes = await this.deliverReindexes(DELIVERIES_PER_RUN - revocations - purges);
+    await this.deliverReaders();
+    await this.deletePictures(DELIVERIES_PER_RUN - revocations - purges - reindexes);
+    await this.checkMemberships();
+    await this.checkSsoAccounts();
+>>>>>>> ember/v0.6.1
     await this.scheduleDelivery();
   }
 
@@ -7291,6 +7917,31 @@ export class Workspace extends DurableObject<Env> {
     });
     await this.store.settleReindexes(delivered, failed, Date.now());
     return due.length;
+  }
+
+  /**
+   * Tells the search index who can read the rooms due to have it hear again, as their kind changed, up to
+   * `READERS_PER_RUN` in one call, and forgets each once it has, unless it was queued again meanwhile.
+   * When the index can't be reached, they're tried again later, as a reindex is.
+   */
+  private async deliverReaders(): Promise<void> {
+    const due = await this.store.dueReaders(Date.now(), READERS_PER_RUN);
+    if (due.length === 0) return;
+    try {
+      await searchIndex(this.env).setReadersOf(due.map(({ roomId, readers }) => ({ roomId, readers })));
+    } catch (error) {
+      console.error("Could not tell the search index who can read rooms; trying again later", error);
+      return this.store.settleReaders([], due, Date.now());
+    }
+    await this.store.settleReaders(due, [], Date.now());
+  }
+
+  /**
+   * Who can read each of the rooms `roomIds` names, as the search index asks of the rooms it holds
+   * messages of but hasn't heard about: null for a room there's no longer.
+   */
+  async roomReaders(roomIds: RoomId[]): Promise<RoomReaders[]> {
+    return this.store.roomReaders(roomIds);
   }
 
   /**
