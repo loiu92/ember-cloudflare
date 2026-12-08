@@ -11,6 +11,7 @@ and how it's tested. The [self-hosting guide](self-hosting.md) covers deploying 
 |---|---|---|
 | `apps/web` | `@ember/web` | React + Vite + Tailwind CSS v4 + shadcn/ui. The workspace UI. |
 | `apps/worker` | `@ember/worker` | The Worker (`/api/*`, `/up`, the app's pages with Campfire's headers and error pages, the web app manifest, static assets) and the `ChatRoom`, `Workspace`, `SearchIndex`, `PasswordHasher`, `Unfurler`, `AppConnector` and `OutsideAi` Durable Objects. |
+| `apps/desktop` | `ember-desktop` | The desktop app for Mac, Windows and Linux: Electron around each Ember site's own web app. It installs, builds and is tested on its own, outside the workspace, so installing Ember never downloads Electron ([`apps/desktop/README.md`](../apps/desktop/README.md)). |
 | `packages/protocol` | `@ember/protocol` | WebSocket frame types and validation shared by both, and the addresses of the app's pages. |
 | `packages/richtext` | `@ember/richtext` | Message bodies as Campfire's Action Text reads them: sanitizing, plain text, mentions and emoji-only bodies, golden-tested against a corpus of Campfire's Rails outputs. |
 
@@ -108,7 +109,7 @@ workspace, get a second server, over HTTPS, which the same first run sets up. Th
 made-up microphone, camera and screen to share, for the huddles spec, whose stand-in for Cloudflare's
 Realtime SFU (`e2e/tests/workspace-settings/fake-sfu.ts`) passes what each browser says and shows on
 to the others through a page of its own, so a huddle there is heard and seen for real, each camera
-in whichever of its two sizes the room asks for. It answers for Cloudflare's TURN service too, with
+in whichever of its sizes the room asks for. It answers for Cloudflare's TURN service too, with
 servers at an address where nothing listens, so the spec sees which servers each tab's connections
 go by, and nothing is relayed.
 
@@ -157,8 +158,25 @@ Cloudflare button for it and list what's changed since the release or beta befor
 offered it unless it asks for one, or runs an earlier beta ([Betas](self-hosting.md#betas)). The
 tests that name the release expect it named "0.5 beta 1". The release itself then sets `0.5.0`, and
 its notes list what's changed since the release before, as the copies it's offered come from there.
+A release whose list is long can open its notes with what's new in it, in words: the pull request that
+raises the version adds them as `docs/releases/<version>.md`, as `docs/releases/0.5.0.md` does, and the
+Release workflow puts them ahead of the list. Write [at]ember there, as [at]channel and the rest, never
+@ and the name, which GitHub reads in a release's notes as one of its accounts, and lists among the
+release's contributors.
 Ember's version is a release's or a beta's, which the Release workflow checks, since copies tell
 them apart by their tags and know no other kind.
+
+The desktop app (`apps/desktop`) isn't part of Ember's releases. It has a version of its own, and
+the Label workflow (`.github/workflows/label.yml`) labels a pull request that changes it alone
+`desktop`, which keeps it out of Ember's release notes: label one that changes it and a guide about
+it by hand. Its Mac app, signed and notarized, is published only to Ember's downloads, NYLLON LLC's R2
+bucket, when the Desktop workflow is run to publish it, and updates itself from there
+([Publishing the Mac app](../apps/desktop/README.md#publishing-the-mac-app)). Windows' and Linux's
+aren't signed yet, so nothing offers a download of them, and their only builds are the Desktop
+workflow's, kept a week to try. It's never released on this repository's Releases page, nor are its
+builds attached to one of Ember's: General settings takes the latest release there for Ember's, and
+GitHub makes a newly published release the latest. Its tags, once it has releases,
+are named like `desktop/v1.0.0`, which no `v*` pattern matches.
 
 ## Performance
 
