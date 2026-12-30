@@ -112,12 +112,12 @@ function fakeBinding(refusal: () => unknown = () => undefined, held?: Promise<vo
 }
 
 /** The links to join with on their way to each address: how many, and the last of them, which that address's next waits for. */
-type EmailsLinks = { emailingLinks: Map<string, { asked: number; last: Promise<unknown> }> };
+type EmailsLinks = { emailsOnTheirWay: Map<string, { asked: Map<string, number>; last: Promise<unknown> }> };
 
 /** Waits for the links the Workspace is emailing, which it emails once it has answered. */
 const emailed = () =>
   runInDurableObject(workspaceStub(), async (instance: Workspace) => {
-    await Promise.all(Array.from((instance as unknown as EmailsLinks).emailingLinks.values(), ({ last }) => last));
+    await Promise.all(Array.from((instance as unknown as EmailsLinks).emailsOnTheirWay.values(), ({ last }) => last));
   });
 
 /** Runs `run` with the Workspace sending email through a fake binding, answering what it was asked to send once it has sent it. */
@@ -309,9 +309,25 @@ describe("Join with an email domain", () => {
         from: { name: "Ember", email: "ember@example.com" },
         to: "Hal@Example.org",
         subject: "Your link to join Ember",
-        text: `Someone asked to join Ember with this email address.\n\nJoin here: ${link}\n\nThe link works once, for an hour, and joins with Hal@Example.org. If you didn't ask for it, you can ignore this email: nobody joins without the link.\n`,
-        html: expect.stringContaining(`<a href="${link}">Join Ember</a>`) as unknown,
+        text: [
+          "Ember — Join workspace",
+          "",
+          "Here's your link to join",
+          "",
+          "We received a request to join Ember with this email address. Use the link below to set up your account:",
+          "",
+          `Join here: ${link}`,
+          "",
+          "This link works once, for an hour, and joins with Hal@Example.org. Didn't ask to join? You can safely ignore this email — nobody can join without this link.",
+          "",
+          "—",
+          "Sent to Hal@Example.org for Ember",
+          "ember.test",
+          "",
+        ].join("\n"),
+        html: expect.stringContaining(`href="${link}"`) as unknown,
       });
+      expect(email!.html).toContain(">Join Ember</a>");
 
       // Only the secret's digest is kept, with the address as given.
       const [row] = (await workspaceSql("SELECT kind, email_address, token_digest, invited_by, created_at, expires_at FROM email_links")) as Array<Record<string, string | null>>;
@@ -365,14 +381,14 @@ describe("Join with an email domain", () => {
       // The last link it sent still works, and the asks past the limit aren't counted, so that an email
       // being sent as they came that the provider then refuses would free a place.
       expect((await lookUp(tokenIn(linkIn(sent.at(-1)!)))).status).toBe(200);
-      expect(await workspaceSql("SELECT count FROM email_link_requests")).toEqual([{ count: EMAILS_PER_ADDRESS }]);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets")).toEqual([{ kind: "join", count: EMAILS_PER_ADDRESS }]);
 
       // An hour on, the count starts again, and asking forgets the counts whose hour is over.
       const anHourAgo = new Date(Date.now() - HOUR_MS - 1000).toISOString();
-      await workspaceSql("UPDATE email_link_requests SET counted_since = ?", anHourAgo);
-      await workspaceSql("INSERT INTO email_link_requests (email_address, counted_since, count) VALUES ('ann@example.org', ?, 2)", anHourAgo);
+      await workspaceSql("UPDATE email_request_buckets SET counted_since = ?", anHourAgo);
+      await workspaceSql("INSERT INTO email_request_buckets (kind, email_address, counted_since, count) VALUES ('join', 'ann@example.org', ?, 2)", anHourAgo);
       expect(await asked("hal@example.org")).toHaveLength(1);
-      expect(await workspaceSql("SELECT email_address, count FROM email_link_requests")).toEqual([{ email_address: "hal@example.org", count: 1 }]);
+      expect(await workspaceSql("SELECT kind, email_address, count FROM email_request_buckets")).toEqual([{ kind: "join", email_address: "hal@example.org", count: 1 }]);
     });
 
     it("counts no email the provider refuses, which leaves the link it sent before working", async () => {
@@ -386,7 +402,7 @@ describe("Join with an email domain", () => {
         expect(refused).toHaveLength(1);
       }
       expect(await (await lookUp(sent)).json()).toEqual({ kind: "email_domain", emailAddress: "hal@example.org" });
-      expect(await workspaceSql("SELECT count FROM email_link_requests")).toEqual([{ count: 1 }]);
+      expect(await workspaceSql("SELECT kind, count FROM email_request_buckets")).toEqual([{ kind: "join", count: 1 }]);
 
       // Once the provider sends again, the address has the rest of its hour's emails, the newest link replacing the first.
       const more: EmailMessageBuilder[] = [];
@@ -438,7 +454,7 @@ describe("Join with an email domain", () => {
         expect(await response.json()).toEqual({ error, field: "emailAddress" });
       });
       expect(sent).toEqual([]);
-      expect(await count("email_link_requests")).toBe(0);
+      expect(await count("email_request_buckets")).toBe(0);
     });
 
     it("sends nobody a link while it's off, sending them to sign in, and someone signed in home", async () => {
@@ -464,21 +480,21 @@ describe("Join with an email domain", () => {
         expect(response.status).toBe(202);
         expect(await response.json()).toEqual({});
         expect(sent).toHaveLength(0);
-        expect(await count("email_link_requests")).toBe(0);
+        expect(await count("email_request_buckets")).toBe(0);
         expect(await count("email_links")).toBe(0);
 
         letGo();
         await vi.waitFor(() => expect(sent).toHaveLength(1));
         await emailed();
       });
-      expect(await workspaceSql("SELECT email_address, count FROM email_link_requests")).toEqual([{ email_address: "hal@example.org", count: 1 }]);
+      expect(await workspaceSql("SELECT kind, email_address, count FROM email_request_buckets")).toEqual([{ kind: "join", email_address: "hal@example.org", count: 1 }]);
       expect(await count("email_links")).toBe(1);
     });
 
     it("says whether a link can be asked for without the address, changing nothing it counts emails or keeps links in, whether or not one is being sent", async () => {
       await setUpEmailDomain();
       await workspaceSql("CREATE TABLE changes_made (id INTEGER PRIMARY KEY)");
-      for (const table of ["email_link_requests", "email_links"]) {
+      for (const table of ["email_request_buckets", "email_links"]) {
         for (const change of ["INSERT", "UPDATE", "DELETE"]) {
           await workspaceSql(`CREATE TRIGGER count_${table}_${change} AFTER ${change} ON ${table} BEGIN INSERT INTO changes_made (id) VALUES (NULL); END`);
         }
@@ -525,7 +541,7 @@ describe("Join with an email domain", () => {
       // The link Ann asked for last is the one that works.
       await expectGone(await lookUp(tokenIn(linkIn(sent[0]!))));
       expect(await (await lookUp(tokenIn(linkIn(sent[2]!)))).json()).toEqual({ kind: "email_domain", emailAddress: "ANN@example.org" });
-      expect(await runInDurableObject(workspaceStub(), (instance: Workspace) => (instance as unknown as EmailsLinks).emailingLinks.size)).toBe(0);
+      expect(await runInDurableObject(workspaceStub(), (instance: Workspace) => (instance as unknown as EmailsLinks).emailsOnTheirWay.size)).toBe(0);
     });
 
     it("has no more on their way to an address at once than it's emailed in an hour, however many are asked for", async () => {
@@ -536,7 +552,10 @@ describe("Join with an email domain", () => {
       await withWorkspaceEnv({ EMAIL: binding }, async () => {
         for (let n = 1; n <= EMAILS_PER_ADDRESS + 2; n++) expect((await ask(n % 2 ? "hal@example.org" : "HAL@example.org")).status).toBe(202);
         await vi.waitFor(() => expect(sent).toHaveLength(1));
-        expect(await runInDurableObject(workspaceStub(), (instance: Workspace) => (instance as unknown as EmailsLinks).emailingLinks.get("hal@example.org")?.asked)).toBe(EMAILS_PER_ADDRESS);
+        const pending = await runInDurableObject(workspaceStub(), (instance: Workspace) =>
+          (instance as unknown as EmailsLinks).emailsOnTheirWay.get("hal@example.org")?.asked.get("join"),
+        );
+        expect(pending).toBe(EMAILS_PER_ADDRESS);
         // Another address's is on its way all the same.
         expect((await ask("ann@example.org")).status).toBe(202);
         await vi.waitFor(() => expect(sent.map(({ to }) => to)).toEqual(["hal@example.org", "ann@example.org"]));

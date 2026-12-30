@@ -1,3 +1,4 @@
+import { useInPageGrid } from "./page-grid";
 import { useEffect } from "react";
 import type { Me, Message, Room } from "@ember/protocol";
 import { ArrowLeft, ChatBubbleEmpty, Pin as PinIcon, Xmark } from "@/components/icons/iconoir";
@@ -40,6 +41,7 @@ interface Props {
  * header in Close's place.
  */
 export function PinnedPanel({ room, name, me, pins, messages, onUnpin, refresh, roomNotice, onDismissRoomNotice, onClose }: Props) {
+  useInPageGrid("thread");
   const nameOf = useNameOf();
   const direct = room.kind === "direct";
 

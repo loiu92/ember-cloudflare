@@ -1,38 +1,63 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject } from "./runtime";
 import {
   ASSISTANT_ID,
   CloseCode,
   DELETED_PERSON_NAME,
   HISTORY_PAGE_SIZE,
   isMessageTooLong,
+  isRoomId,
   LATE_PREVIEW_MS,
   MAX_BOOST_LENGTH,
   MAX_MESSAGE_HTML_LENGTH,
   MAX_PINS,
+  MAX_SCHEDULED_MESSAGES,
   MESSAGE_TOO_LONG,
   PINS_FULL,
   parseClientFrame,
   parseRoomSocketParams,
   ROOM_PROTOCOL,
+  SCHEDULE_AHEAD_MS,
+  SCHEDULE_TIME_REFUSED,
+  SCHEDULED_BEFORE_YOURS,
+  SCHEDULED_GONE,
+  THREAD_DELETED,
+  TOO_MANY_SCHEDULED,
   type Boost,
   type Card,
   type CardAction,
   type ClientFrame,
+  type EphemeralMessage,
   type LinkPreview,
   type Message,
   type NewUpload,
   type PinnedMessage,
   type RoomId,
+  type ScheduledMessage,
   type ServerFrame,
+  type ThreadRepliesPage,
+  type ThreadReplyCreated,
   type TimelinePage,
   type User,
   type UserId,
 } from "@ember/protocol";
 import { BLOCKED_WORDS_REFUSED } from "@ember/protocol/blocked-words";
-import { parseHuddleSocketParams } from "@ember/protocol/huddles";
-import { hasPreview, prepareBody, userIdFromSgid, userIdsIn, type PreparedBody } from "@ember/richtext";
+import { parseHangSocketParams } from "@ember/protocol/hangs";
+import { isQuiet } from "@ember/protocol/prompts";
+import {
+  hasPreview,
+  prepareBody,
+  roomIdsIn,
+  specialMentionsAsText,
+  userIdFromSgid,
+  userIdsIn,
+  type MentionRoom,
+  type PreparedBody,
+  type ResolveRoom,
+  type SpecialMention,
+} from "@ember/richtext";
 import {
   AGENT_NOTES,
+  allOf,
   AnswerError,
   answerOf,
   BLOCKED_ANSWER,
@@ -42,14 +67,17 @@ import {
   questionFor,
   readable,
   ROOM_MESSAGES_READ,
+  ROOM_MESSAGES_READ_BEFORE_THREAD,
   THREAD_REPLIES_READ,
   waitFor,
   writtenBy,
   type Answer,
+  type Conversation,
 } from "./assistant/answers";
 import { askWaiting, goOn, type Answered, type Asking, type GatewayRefusal, type Question } from "./assistant/gateway";
+import { Listening, TURN_MESSAGES_READ, type Turn } from "./assistant/listening";
 import { takesEmbersTools } from "./assistant/offered";
-import { roomSearch } from "./assistant/room-search";
+import { nothingRead, roomTools, type RoomRead, type RoomReader } from "./assistant/room-tools";
 import { ToolError, type EmberTool } from "./assistant/tool-calls";
 import { saidCard, toolCallOf, toolCards, type CardCall } from "./apps/cards";
 import {
@@ -60,16 +88,18 @@ import {
   calledFromCard,
   givenAs,
   givenTools,
+  setAsideTool,
   ToolGone,
   type AllowsCall,
   type GivenTool,
   type PickedTool,
+  type SetAsidePick,
   type ShowsCard,
 } from "./apps/tools";
 import { CALL_WAITS_MS, fits, WaitingCalls, type WaitingCall } from "./apps/waiting-calls";
-import { JobQueue } from "./at-once";
+import { eachAtMost, JobQueue } from "./at-once";
 import { isFresh, keptBlockedWords, NO_BLOCKED_WORDS, outdated, type KeptBlockedWords } from "./blocked-words";
-import { actingButton, clickPayload } from "./bots/clicks";
+import { type ActingButton, actingButton, clickPayload } from "./bots/clicks";
 import { payloadOf, slackMessage, type SlackMessage, type SlackPayload } from "./bots/slack";
 import { postClick, postWebhook, WebhookError, webhookPayload, type ClickAnswer, type Reply } from "./bots/webhooks";
 import { keptCards } from "./cards";
@@ -80,16 +110,18 @@ import { attachedFile, Blobs, objectKey, previewKey, type Identified, type RoomB
 import type { ImageSize } from "./files/images";
 import { storeArriving, withPreview, type ArrivingFile, type StreamedFile } from "./files/streamed";
 import { NO_STORAGE, type Uploader } from "./files/uploads";
-import { HuddleMessage, type HuddleMessageFrame, type HuddleNow } from "./huddles/message";
-import { Huddle, HUDDLE_CHECK_MS, HUDDLE_TAG } from "./huddles/room";
+import { HangMessage, type HangMessageFrame, type HangNow } from "./hangs/message";
+import { Hang, HANG_CHECK_MS, HANG_TAG } from "./hangs/room";
 import { base36, sortableId } from "./ids";
-import { sendPushes } from "./push/delivery";
+import { pushesInChunks, sendPushes } from "./push/delivery";
 import { urlOf } from "./request-url";
-import { addressTag, EVERYONE, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
+import { addressTag, claimTag, EVERYONE, heldUpTooLong, REVOCATIONS_KEPT_MS, Revocations, sessionTag, type Revocation } from "./revocations";
 import { RoomLog, type RoomEvent } from "./room-log";
+import { listed, ScheduledMessages, type KeptScheduled } from "./scheduled-messages";
 import { searchIndex } from "./search-index";
+import { narrowed, widestOf } from "./special-mentions";
 import { CLOSE_REASONS, closedAtOnce, closeTooLarge, isTooLarge, MAX_ROOM_FRAME_SIZE, RESERVED_CLOSE_CODES } from "./sockets";
-import { MessageStore, type Deletion, type InThread, type PageCursor, type PostedFile, type StoredBody } from "./store";
+import { MessageStore, type Deletion, type InThread, type JoinLine, type PageCursor, type PostedFile, type StoredBody, type ThreadSnapshot } from "./store";
 import { unfurler } from "./unfurl";
 import { viewersOf, type Viewing } from "./viewing";
 import { workspace, type AssistantAccess, type BotAccess, type OutsideSender, type WebhookAccess } from "./workspace";
@@ -100,6 +132,8 @@ interface Attachment extends Viewing {
   roomId: RoomId;
   /** The revision of the room protocol its tab speaks, as its address said. Absent on sockets let in before the room asked. */
   protocol?: number;
+  /** When the Workspace let the socket in (`AUTHORIZED_AT_HEADER`). Absent on sockets let in before the room kept it. */
+  authorizedAt?: number;
   /** Set once the room has closed the socket for a revocation, which announced that it left. */
   revoked?: true;
   /** Set when a ban blocks the IP address the socket comes from: it can read, but not change anything. */
@@ -117,21 +151,21 @@ export const AUTHORIZED_AT_HEADER = "X-Ember-Authorized-At";
 export const ADDRESS_HEADER = "X-Ember-Address";
 /** "true" when a ban blocks the IP address the socket comes from. */
 export const BANNED_HEADER = "X-Ember-Banned";
-/** "true" on a socket for the room's huddle, rather than for the room itself. */
-export const HUDDLE_HEADER = "X-Ember-Huddle";
+/** "true" on a socket for the room's hang, rather than for the room itself. */
+export const HANG_HEADER = "X-Ember-Huddle";
 
 /** What a deleted room's object keeps in its own storage until its alarm: the room's id, whose records the alarm erases. */
 const DELETED_ROOM = "deletedRoom";
 /**
  * What it keeps beside that once its alarm has been set for sooner, to have the SFU close what's left
- * of the room's huddle: when the alarm was to erase the room, which it doesn't before.
+ * of the room's hang: when the alarm was to erase the room, which it doesn't before.
  */
 const ERASE_DUE = "eraseDue";
 /** What a room's object keeps in its own storage while its alarm is to send its logs: the room's id. */
 const UNDELIVERED_ROOM = "undeliveredRoom";
 /**
- * What it keeps beside that: when the logs are to be sent, since while a huddle goes on the alarm rings
- * sooner than that, to check the huddle.
+ * What it keeps beside that: when the logs are to be sent, since while a hang goes on the alarm rings
+ * sooner than that, to check the hang.
  */
 const LOGS_DUE = "logsDue";
 
@@ -140,17 +174,14 @@ const rewriting = (why: string) => (why === BLOCKED_WORDS_REFUSED ? { rewrite: t
 
 /**
  * What the writer of `body` wrote of it, which Blocked words checks: its plain text with each mention of
- * someone `named` names read as "@" alone, since their name isn't the writer's words, nor part of a word
- * the writer wrote beside it.
+ * someone `named` names read as "@" alone, and of a room `rooms` finds as "#" alone, since a name isn't
+ * the writer's words, nor part of a word the writer wrote beside it.
  */
-function writtenText(body: PreparedBody, named: (sgid: string) => User | undefined): string {
-  if (body.mentions.length === 0) return body.plainText;
-  const unnamed = (sgid: string) => {
-    const person = named(sgid);
-    return person && { ...person, name: "" };
-  };
+function writtenText(body: PreparedBody, named: (sgid: string) => User | undefined, rooms: ResolveRoom, mentionsRooms: boolean): string {
+  if (body.mentions.length === 0 && !mentionsRooms) return body.plainText;
+  const unnamed = <T extends { name: string }>(found: T | undefined) => found && { ...found, name: "" };
   // Its html prepares as it did, so this reads all of it but the names, or failing that, all of it.
-  return prepareBody(body.html, unnamed)?.plainText ?? body.plainText;
+  return prepareBody(body.html, (sgid) => unnamed(named(sgid)), (sgid) => unnamed(rooms(sgid)))?.plainText ?? body.plainText;
 }
 
 /** Why the room keeps nothing of a message: it couldn't show it, or there's nothing in it. `MESSAGE_TOO_LONG` says when there's too much. */
@@ -158,8 +189,10 @@ const UNREADABLE = "That message couldn't be saved.";
 export const EMPTY = "Your message is empty.";
 /** Why the room changes nothing of a bot's message with cards that a person edits, as the editor can't hold a card. */
 const HAS_CARDS = "Messages with cards can't be edited.";
-/** Why it changes nothing of a huddle's message that a person edits: the room writes it, and it shows its huddle rather than its text. */
-const OF_A_HUDDLE = "A huddle's message can't be edited.";
+/** Why it changes nothing of a hang's message that a person edits: the room writes it, and it shows its hang rather than its text. */
+const OF_A_HANG = "A hang's message can't be edited.";
+/** Why it changes nothing of a join line that a person edits: the room writes it, and it shows who joined rather than its text. */
+const A_JOIN_LINE = "A join line can't be edited.";
 /** What the room tells a tab running an app older than its protocol, whose messages and edits it refuses. */
 const OUTDATED = "Ember has been updated. Reload the page to keep chatting.";
 /**
@@ -168,9 +201,47 @@ const OUTDATED = "Ember has been updated. Reload the page to keep chatting.";
  */
 const BANNED = "Request failed (429)";
 /** The frames that change something, which a banned address's sockets can't send. */
-const CHANGES = new Set<ClientFrame["type"]>(["message.create", "message.update", "message.preview", "message.delete", "boost.create", "boost.delete", "card.click", "pin.create", "pin.delete"]);
+const CHANGES = new Set<ClientFrame["type"]>([
+  "message.create",
+  "message.schedule",
+  "scheduled.edit",
+  "scheduled.reschedule",
+  "scheduled.send",
+  "scheduled.delete",
+  "message.update",
+  "message.preview",
+  "message.delete",
+  "boost.create",
+  "boost.delete",
+  "card.click",
+  "pin.create",
+  "pin.delete",
+]);
+/** What an error answering `frame` names of what it was about: the message it sends, those it checks, the scheduled message or the click. */
+function aboutOf(frame: ClientFrame): Pick<Extract<ServerFrame, { type: "error" }>, "clientMessageId" | "clientMessageIds" | "scheduledId" | "clickId"> {
+  switch (frame.type) {
+    case "message.create":
+    case "message.schedule":
+      return { clientMessageId: frame.clientMessageId };
+    case "message.check":
+      return { clientMessageIds: frame.clientMessageIds };
+    case "scheduled.edit":
+    case "scheduled.reschedule":
+    case "scheduled.send":
+    case "scheduled.delete":
+      return { scheduledId: frame.scheduledId };
+    case "card.click":
+      return { clickId: frame.clickId };
+    default:
+      return {};
+  }
+}
+/** Whether a message can be scheduled for `time`: one to come, and no further ahead than `SCHEDULE_AHEAD_MS`. */
+const isSchedulable = (time: number, now = Date.now()) => time > now && time <= now + SCHEDULE_AHEAD_MS;
 /** Whether `ws`'s tab runs an app older than the room protocol. */
 const isOutdated = (ws: WebSocket) => ((ws.deserializeAttachment() as Attachment).protocol ?? 1) < ROOM_PROTOCOL;
+/** When the Workspace let `ws` in, as the room keeps it with what its tab schedules: long ago, for one that doesn't say. */
+const authorizedAtOf = (ws: WebSocket) => new Date((ws.deserializeAttachment() as Attachment).authorizedAt ?? 0).toISOString();
 
 /**
  * Whether `message` can still take the preview of its link that its sender's tab had once it had gone
@@ -178,7 +249,7 @@ const isOutdated = (ws: WebSocket) => ((ws.deserializeAttachment() as Attachment
  * `LATE_PREVIEW_MS` of `now`.
  */
 function takesLatePreview(message: Message, now: string): boolean {
-  if (message.deleted || message.editedAt !== null || message.attachment || message.cards || message.huddle) return false;
+  if (message.deleted || message.editedAt !== null || message.attachment || message.cards || message.huddle || message.joined) return false;
   return Date.parse(now) - Date.parse(message.createdAt) <= LATE_PREVIEW_MS && !hasPreview(message.body);
 }
 
@@ -208,6 +279,12 @@ interface Posting {
   inThread?: InThread;
 }
 
+/** A message as someone wrote it, which `message.create` sends, and a scheduled message keeps. */
+type Written = Pick<ScheduledMessage, "clientMessageId" | "body" | "parentId" | "alsoSend">;
+
+/** How long the alarm waits to send the messages scheduled in a room again, once one couldn't be sent for now. */
+const SCHEDULED_RETRY_MS = 60_000;
+
 /** What the room answers a bot that names a message it doesn't have. */
 export const NOT_FOUND = "not found";
 /** What the room answers a bot that names someone else's message, which it can't change. */
@@ -224,6 +301,15 @@ const BOOST_TOO_LONG = `Boosts can be up to ${MAX_BOOST_LENGTH} characters.`;
  */
 const WEBHOOKS_AT_ONCE = 2;
 const WEBHOOKS_WAITING = 1024;
+
+/**
+ * How many pushes a room sends itself, out of those the Workspace answers one call of its log with:
+ * Workers Free lets an invocation make 50 requests to the internet, and the room's other work, such as
+ * bots' webhooks, makes some. It hands the rest to the Workspace, as many a call, each call an invocation
+ * of its own, a couple of calls at a time.
+ */
+const PUSHES_PER_INVOCATION = 40;
+const PUSH_CALLS_AT_ONCE = 2;
 
 /** Why a delivery sends nothing: the Workspace finds no webhook for its bot in the room now. */
 const NO_WEBHOOK = "the bot has been deleted, has left the room or has no webhook";
@@ -269,8 +355,6 @@ const typistOf = (bot: User, threadId: string | undefined) => `${bot.id} ${threa
 
 /** What the room's typing line says an answerer is doing, after its name, while a call of an app's tool it's making runs. */
 const usingApp = ({ appName, name }: GivenTool) => `is using ${appName}: ${name}`;
-/** What it says while the answerer searches the room. */
-const SEARCHING_ROOM = "is searching this room";
 
 /** Why the room posts nothing for a question for @ember: Ember AI was turned off, or @ember taken out of the room. */
 const ASSISTANT_GONE = "Ember AI has been turned off, or @ember is no longer in the room";
@@ -279,6 +363,11 @@ const AGENT_GONE = "Ember AI has been turned off, or the agent has been deleted 
 
 /** Why the room posts nothing for a question for the bot `botId`, @ember or an agent, which is no longer there to answer. */
 const answererGone = (botId: UserId) => (botId === ASSISTANT_ID ? ASSISTANT_GONE : AGENT_GONE);
+
+/** Why it posts nothing in a turn of the AI agent in its conversation, which is no longer there to take it. */
+const LISTENER_GONE = "Ember AI has been turned off, or the bot is no longer the agent in the room's conversation";
+/** Why it posts nothing in a turn someone outran, asking the bot something there, whose answer says what the turn would. */
+const OUTRUN = "someone asked it something there meanwhile";
 
 /** Who answers as the bot `botId`, as the room's logs name them: Ember AI, as @ember, or an agent, by its id. */
 const answererOf = (botId: UserId) => (botId === ASSISTANT_ID ? "Ember AI" : `Agent ${botId}`);
@@ -298,8 +387,18 @@ interface Said extends Pick<Answered, "text" | "sources"> {
   written?: string[];
 }
 
-/** What a question comes to: what its answerer says, or the call of an app's tool its answer waits at, with the apps' tools its model was given. */
-type Outcome = Said | { asking: Asking; given: GivenTool[] };
+/** What an answerer says of `answered`, its model's answer: the answer, ending with an ellipsis when the model was cut short, the pages it came from, and `written`. */
+const saidOf = (answered: Answered, written: string[]): Said => ({
+  text: answered.cut ? `${answered.text}\n\n…` : answered.text,
+  ...(answered.sources && { sources: answered.sources }),
+  written,
+});
+
+/**
+ * What a question comes to: what its answerer says, or the call of an app's tool its answer waits at, with
+ * the apps' tools its model was given and what its calls have read of the room.
+ */
+type Outcome = Said | { asking: Asking; given: GivenTool[]; read: RoomRead };
 
 /** What the room tells whoever clicks a call's card that isn't waiting any more, as someone answered it first. */
 const CALL_ANSWERED = "Someone has answered that already";
@@ -320,6 +419,23 @@ const toldOf = (why: string) => {
 
 /** The names of the tools of the app `appId` among `picked`, an answerer's. */
 const toolsOf = (picked: readonly PickedTool[], appId: string) => new Set(picked.filter((tool) => tool.appId === appId).map(({ name }) => name));
+
+/**
+ * The apps' tools picked for the bot `access` finds that it can't use now, as its model is given them
+ * beside those it can, `given`, so that asked for what one did, or calling it, it's told who can give
+ * it back (`setAsideTool`): each by the name it was given by, where it's one of those, as when it was
+ * set aside while an answer waited at a call, and else by a name none of those has.
+ */
+function setAsideTools({ appToolsSetAside }: AssistantAccess, given: readonly GivenTool[]): EmberTool[] {
+  const givenOf = (pick: SetAsidePick) => given.find(({ appId, name }) => appId === pick.appId && name === pick.name);
+  const named = appToolsSetAside.flatMap((pick) => {
+    const tool = givenOf(pick);
+    return tool ? [{ ...pick, as: tool.as }] : [];
+  });
+  const unnamed = givenTools(appToolsSetAside.filter((pick) => !givenOf(pick)), given.map(({ as }) => as));
+  return [...named, ...unnamed].map(setAsideTool);
+}
+
 /** Whether `picked`, an answerer's tools in a room, have its calls of `tool`, as its model was given it, made without asking first there. */
 const isAlwaysAllowed = (picked: readonly PickedTool[], tool: GivenTool) =>
   picked.some(({ appId, name, fingerprint, alwaysAllowed }) => alwaysAllowed && appId === tool.appId && name === tool.name && fingerprint === tool.fingerprint);
@@ -356,8 +472,8 @@ interface Couriers {
   index: Courier;
   /** Has R2 delete the files the room has marked deleted. */
   files: Courier;
-  /** Sends the Workspace the huddles' messages its list of the huddles that are over has yet to hear of. */
-  huddles: Courier;
+  /** Sends the Workspace the hangs' messages its list of the hangs that are over has yet to hear of. */
+  hangs: Courier;
 }
 
 /**
@@ -371,6 +487,7 @@ export class ChatRoom extends DurableObject<Env> {
   private log: RoomLog | null = null;
   private blobs: Blobs | null = null;
   private waitingCalls: WaitingCalls | null = null;
+  private scheduled: ScheduledMessages | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private couriers: Couriers | null = null;
   /** Whether the alarm has erased the room, whose storage no longer says it was deleted. */
@@ -379,8 +496,16 @@ export class ChatRoom extends DurableObject<Env> {
   /** How many clicks each person has waiting on bots' webhooks. */
   private readonly clicking = new Map<UserId, number>();
   private readonly answers = new JobQueue(ANSWERS_AT_ONCE, ANSWERS_WAITING);
+  /** When @ember and the agents answer what they're asked in the room, and take their turns in its conversations (see `listeningIn`). */
+  private listening: Listening | null = null;
   /** The tools' cards a click's call is being made for, by their messages' ids: one at a time each, as what it answers takes the card's place. */
   private readonly calling = new Set<string>();
+  /**
+   * When each of the room's tabs last said it's typing, as far as this object has heard, for how long its
+   * typing holds the AI agent in the room's conversation back. A socket's own attachment says whether it
+   * still is, which isn't written each time it says so again.
+   */
+  private readonly typedAt = new WeakMap<WebSocket, number>();
   /** How many jobs each bot is typing for, by its id and the thread it's typing in, if it's in one. */
   private readonly typists = new Map<string, number>();
   /**
@@ -396,6 +521,11 @@ export class ChatRoom extends DurableObject<Env> {
    */
   private readonly readers = new Set<UserId>();
   /**
+   * Who has read each thread since its latest reply, keyed by parent message id, so a reply in one thread
+   * only invalidates that thread's readers.
+   */
+  private readonly threadReaders = new Map<string, Set<UserId>>();
+  /**
    * Who was viewing the room as each of its new messages in the room came, by the message's id, until its
    * event goes to the Workspace, with who was viewing its thread, for a reply sent to the room too.
    * Someone who saw a message come in has seen it, though they may have left the room by the time the
@@ -404,21 +534,27 @@ export class ChatRoom extends DurableObject<Env> {
    */
   private readonly seenBy = new Map<string, UserId[]>();
   /**
+   * Who was viewing a reply's thread as the reply came, by the reply's id, for every reply (`threadOnly`
+   * or `alsoSend`), kept strictly apart from `seenBy` so room-only viewers of an `alsoSend` reply never
+   * clear earlier unread thread-only replies.
+   */
+  private readonly threadSeenBy = new Map<string, UserId[]>();
+  /**
    * The blocked words the room checks what it saves against, as the Workspace last gave them, or null
    * until it asks (`hasBlockedWord`). Kept in memory only.
    */
   private blockedWords: KeptBlockedWords | null = null;
-  /** The room's huddle, whose sockets it keeps beside the room's own. */
-  private readonly huddle: Huddle;
-  /** The message the room keeps of its huddle, among its own. */
-  private readonly huddleMessage: HuddleMessage;
+  /** The room's hang, whose sockets it keeps beside the room's own. */
+  private readonly hang: Hang;
+  /** The message the room keeps of its hang, among its own. */
+  private readonly hangMessage: HangMessage;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Heartbeats are answered by the runtime without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"type":"ping"}', '{"type":"pong"}'));
-    this.huddle = new Huddle(ctx, env, (time) => this.serially(() => this.checkHuddleBy(time)), (pushes) => this.push(pushes), (huddle) => this.serially(() => this.keepHuddleMessage(huddle)));
-    this.huddleMessage = new HuddleMessage(ctx.storage);
+    this.hang = new Hang(ctx, env, (time) => this.serially(() => this.checkHangBy(time)), (pushes) => this.push(pushes), (hang) => this.serially(() => this.keepHangMessage(hang)));
+    this.hangMessage = new HangMessage(ctx.storage);
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -433,22 +569,30 @@ export class ChatRoom extends DurableObject<Env> {
     const address = request.headers.get(ADDRESS_HEADER);
     const banned = request.headers.get(BANNED_HEADER) === "true";
     const tags = [user.id, sessionTag(sessionId), ...(address ? [addressTag(address)] : [])];
-    if (request.headers.get(HUDDLE_HEADER) === "true") {
-      // A banned address reads the room and changes nothing in it, and the Worker turns it away from the huddle.
+    if (request.headers.get(HANG_HEADER) === "true") {
+      // A banned address reads the room and changes nothing in it, and the Worker turns it away from the hang.
       if (banned) return closedAtOnce(CloseCode.NotFound);
-      return this.joinHuddle(user, roomId, tags, authorizedAt, parseHuddleSocketParams(urlOf(request).searchParams).muted);
+      return this.joinHang(user, roomId, tags, authorizedAt, parseHangSocketParams(urlOf(request).searchParams).muted);
     }
     const { visible, since, around, apart, protocol } = parseRoomSocketParams(urlOf(request).searchParams);
 
     return this.serially(async () => {
       // Read side by side, so a room that has just woken waits on D1 once.
-      const [refused, opening] = await Promise.all([this.revocationsFor(roomId).refuse(tags, authorizedAt), this.opening(roomId, since, around)]);
+      const [refused, opening, cards] = await Promise.all([
+        this.revocationsFor(roomId).refuse(tags, authorizedAt),
+        this.opening(roomId, user.id, since, around),
+        this.waitingCallsFor(roomId).cardsFor(user.id),
+      ]);
       if (refused) return closedAtOnce(CloseCode.Reconnect);
       const { 0: client, 1: server } = new WebSocketPair();
       this.ctx.acceptWebSocket(server, tags);
-      server.serializeAttachment({ user, roomId, visible, protocol, heardAt: Date.now(), ...(apart && { apart }), ...(banned && { banned }) } satisfies Attachment);
+      server.serializeAttachment({ user, roomId, visible, protocol, authorizedAt, heardAt: Date.now(), ...(apart && { apart }), ...(banned && { banned }) } satisfies Attachment);
 
-      this.send(server, { ...opening, you: user, present: this.present() });
+      // With the cards of the calls asked in the room's timeline that wait on them, which only they see, in
+      // the place of any the tab showed. A thread's come with its `thread.opened`. A tab too old to know of
+      // them is told to reload.
+      const ephemeral = protocol < ROOM_PROTOCOL ? [] : cards.filter((message) => message.parentId === undefined);
+      this.send(server, { ...opening, you: user, present: this.present(), ...(ephemeral.length > 0 && { ephemeral }) });
       // A tab running an older app hears at once that it has to reload, rather than once it sends something.
       if (protocol < ROOM_PROTOCOL) this.send(server, { type: "error", message: OUTDATED });
       // Everyone else has the list from their own welcome, so they only hear who's new: nobody is, for
@@ -461,41 +605,43 @@ export class ChatRoom extends DurableObject<Env> {
       if (visible && !apart) void this.serially(() => this.read(roomId, user.id)).catch((error) => console.error("Could not log a read", error));
       // Otherwise the first socket since the object started sends whatever a restart left in the log.
       else if (!couriers.workspace.checked) couriers.workspace.deliver();
-      // And the search index's, which nothing else here sends, the files to delete, and the huddles
+      // And the search index's, which nothing else here sends, the files to delete, and the hangs
       // there were before the Workspace listed them, which their log starts with.
       if (!couriers.index.checked) couriers.index.deliver();
       if (!couriers.files.checked) couriers.files.deliver();
-      if (!couriers.huddles.checked) couriers.huddles.deliver();
+      if (!couriers.hangs.checked) couriers.hangs.deliver();
       return new Response(null, { status: 101, webSocket: client });
     });
   }
 
   /**
-   * Lets `user` into the room's huddle on a socket of its own, which carries the tags a socket of the
-   * room's does, so whatever ends their access to the room takes them out of its huddle. Like one of the
+   * Lets `user` into the room's hang on a socket of its own, which carries the tags a socket of the
+   * room's does, so whatever ends their access to the room takes them out of its hang. Like one of the
    * room's, it's turned away when the Workspace's word for it is too old, or older than a revocation.
    */
-  private async joinHuddle(user: User, roomId: RoomId, tags: string[], authorizedAt: number, muted: boolean): Promise<Response> {
+  private async joinHang(user: User, roomId: RoomId, tags: string[], authorizedAt: number, muted: boolean): Promise<Response> {
     // Cloudflare is asked for the relay's servers before the join takes its turn, so that nothing else the room does waits on its answer.
-    const iceServers = await this.huddle.iceServers(roomId);
+    const iceServers = await this.hang.iceServers(roomId);
     return this.serially(async () => {
       if (await this.revocationsFor(roomId).refuse(tags, authorizedAt)) return closedAtOnce(CloseCode.Reconnect);
-      const response = await this.huddle.join(user, roomId, tags, muted, iceServers, await this.huddleMessage.resumed(user.id));
-      if (this.huddle.live) await this.checkHuddleBy(Date.now() + HUDDLE_CHECK_MS);
+      const response = await this.hang.join(user, roomId, tags, muted, iceServers, await this.hangMessage.resumed(user.id));
+      if (this.hang.live) await this.checkHangBy(Date.now() + HANG_CHECK_MS);
       return response;
     });
   }
 
   /**
-   * What a socket starts with: what changed since `since`, the latest change its tab has seen, if it
-   * names one and the room keeps every change after it, or else a welcome's page, which is the one
-   * around the message `around` names, for a tab opened at its permalink, or the newest.
+   * What `userId`'s socket starts with: what changed since `since`, the latest change its tab has seen, if
+   * it names one and the room keeps every change after it, or else a welcome's page, which is the one
+   * around the message `around` names, for a tab opened at its permalink, or the newest, with what they
+   * have scheduled here, if anything.
    */
-  private async opening(roomId: RoomId, since: number | undefined, around: string | undefined) {
+  private async opening(roomId: RoomId, userId: UserId, since: number | undefined, around: string | undefined) {
     const store = this.storeFor(roomId);
-    const changes = since === undefined ? null : await store.changesSince(since);
-    if (changes) return { type: "resumed" as const, ...changes };
-    return { type: "welcome" as const, ...(await store.opening(HISTORY_PAGE_SIZE, around)) };
+    const [changes, scheduled] = await Promise.all([since === undefined ? null : store.changesSince(since), this.scheduledFor(roomId).of(userId)]);
+    const theirs = scheduled.length > 0 && { scheduled: scheduled.map(listed) };
+    if (changes) return { type: "resumed" as const, ...changes, ...theirs };
+    return { type: "welcome" as const, ...(await store.opening(HISTORY_PAGE_SIZE, around)), ...theirs };
   }
 
   /** Resolves once the room's messages can be read. */
@@ -521,8 +667,8 @@ export class ChatRoom extends DurableObject<Env> {
       const leaving = new Map<UserId, User>();
       for (const { tag, code } of revocations) {
         for (const socket of this.ctx.getWebSockets(tag)) {
-          if (this.huddle.has(socket)) {
-            this.huddle.remove(socket, code);
+          if (this.hang.has(socket)) {
+            this.hang.remove(socket, code);
             continue;
           }
           const user = this.close(socket, code);
@@ -534,20 +680,21 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Closes every socket in a room the Workspace has deleted, with `code`, its huddle's among them, which
+   * Closes every socket in a room the Workspace has deleted, with `code`, its hang's among them, which
    * the SFU stops carrying, and deletes its messages, with their files, and has the search index forget
-   * them, each `MESSAGES_DELETED_AT_ONCE` at a time. Nobody is left to hear who leaves. The record that
+   * them, each `MESSAGES_DELETED_AT_ONCE` at a time, and the messages scheduled there. Nobody is left to hear who leaves. The record that
    * the room was deleted stays, turning away sockets let through before then, until none of those could
    * still arrive, when the alarm erases it. A failure has the Workspace ask again, which goes on from
    * the batch that failed.
    */
   private async destroy(roomId: RoomId, code: CloseCode): Promise<void> {
-    this.huddle.end(code, true);
+    this.hang.end(code, true);
     for (const socket of this.roomSockets()) this.close(socket, code);
-    await this.huddleMessage.forget();
+    await this.hangMessage.forget();
     while (await this.storeFor(roomId).deleteMessages(MESSAGES_DELETED_AT_ONCE));
     await this.logFor(roomId).forget();
     await this.waitingCallsFor(roomId).forget();
+    await this.scheduledFor(roomId).forget();
     while (await searchIndex(this.env).forget(roomId, MESSAGES_DELETED_AT_ONCE));
     await this.ctx.storage.put(DELETED_ROOM, roomId);
     // Asked again, as after a failure, the room is to be erased later than it was.
@@ -558,61 +705,69 @@ export class ChatRoom extends DurableObject<Env> {
 
   /**
    * Erases what's left of a deleted room, once R2 has deleted its files. Otherwise, checks the room's
-   * huddle, and comes back to check it while one goes on, and sends the room's logs. While a huddle
+   * hang, and comes back to check it while one goes on, and sends the room's logs. While a hang
    * goes on, the alarm rings far more often than a log that failed is sent again, so the logs wait
-   * until they're due, as they do while the room's message of a huddle has yet to catch up with it.
+   * until they're due, as they do while the room's message of a hang has yet to catch up with it.
    */
   override async alarm(): Promise<void> {
     const [deleted, undelivered, logsDue] = await this.serially(() =>
       Promise.all([this.ctx.storage.get<RoomId>(DELETED_ROOM), this.ctx.storage.get<RoomId>(UNDELIVERED_ROOM), this.ctx.storage.get<number>(LOGS_DUE)]),
     );
     if (deleted !== undefined) return this.erase(deleted);
-    const nextCheck = await this.checkHuddle();
+    const nextCheck = await this.checkHang();
     const logsWait = nextCheck !== null && logsDue !== undefined && logsDue > Date.now();
     if (undelivered !== undefined && !logsWait) await this.sendLogs(undelivered);
-    // Logs that waited are due before the huddle's next check, or after it. Logs just sent have set the alarm for whatever is left of them.
-    if (nextCheck !== null) await this.serially(() => this.checkHuddleBy(logsWait ? Math.min(nextCheck, logsDue) : nextCheck));
+    // Logs that waited are due before the hang's next check, or after it. Logs just sent have set the alarm for whatever is left of them.
+    if (nextCheck !== null) await this.serially(() => this.checkHangBy(logsWait ? Math.min(nextCheck, logsDue) : nextCheck));
   }
 
   /**
-   * Checks the room's huddle, and brings the room's message of it in step with it, which is what makes
-   * up for a message that couldn't be written, or was left saying that a huddle goes on which ended as
+   * Checks the room's hang, and brings the room's message of it in step with it, which is what makes
+   * up for a message that couldn't be written, or was left saying that a hang goes on which ended as
    * the room's object did. Answers when to check next, or null when nothing is left to come back for.
    */
-  private async checkHuddle(): Promise<number | null> {
-    const nextCheck = await this.huddle.check().catch((error: unknown) => {
-      console.error("Checking the room's huddle failed:", error instanceof Error ? error.name : "unknown error");
-      return Date.now() + HUDDLE_CHECK_MS;
+  private async checkHang(): Promise<number | null> {
+    const nextCheck = await this.hang.check().catch((error: unknown) => {
+      console.error("Checking the room's hang failed:", error instanceof Error ? error.name : "unknown error");
+      return Date.now() + HANG_CHECK_MS;
     });
-    const inStep = await this.serially(() => this.keepHuddleMessage(this.huddle.now()));
-    return inStep ? nextCheck : Math.min(nextCheck ?? Infinity, Date.now() + HUDDLE_CHECK_MS);
+    const inStep = await this.serially(() => this.keepHangMessage(this.hang.now()));
+    return inStep ? nextCheck : Math.min(nextCheck ?? Infinity, Date.now() + HANG_CHECK_MS);
   }
 
   /**
    * Sends room `roomId`'s logs, which a call that failed left, or which `reindex` filled, and has R2
    * delete the files the room has marked deleted, and the uploads a day old that are still unfinished,
    * coming back for the next of those once it's a day old. Forgets the calls of apps' tools that waited
-   * too long to be allowed, too, coming back for the next of those once it has.
+   * too long to be allowed, too, coming back for the next of those once it has, and sends the messages
+   * scheduled here that are due, coming back for the next once it is.
    */
   private async sendLogs(roomId: RoomId): Promise<void> {
     // Whatever is left to send after this says when it's due.
     await this.serially(() => this.ctx.storage.delete(LOGS_DUE));
+    // Before the logs are sent, which then send what these post.
+    const scheduledRetry = await this.sendDueScheduled(roomId);
     const couriers = this.couriersFor(roomId);
-    await Promise.all([couriers.workspace.retry(), couriers.index.retry(), couriers.files.retry(), couriers.huddles.retry()]);
+    await Promise.all([couriers.workspace.retry(), couriers.index.retry(), couriers.files.retry(), couriers.hangs.retry()]);
     // Whatever the couriers came to, so that a call is forgotten in time while a delivery keeps failing.
     const nextLateCall = await this.forgetLateCalls(roomId);
     // Kept until then, so an alarm cut off as it sends, as a deploy can do, sends the rest when it's
     // retried. A courier whose last call failed has set the alarm again, for its next try, which comes
-    // sooner for a call that will have waited too long by then.
-    if (couriers.workspace.failing || couriers.index.failing || couriers.files.failing || couriers.huddles.failing) {
-      if (nextLateCall !== null) await this.wakeAt(roomId, nextLateCall);
+    // sooner for a call that will have waited too long by then, or a message due by then.
+    if (couriers.workspace.failing || couriers.index.failing || couriers.files.failing || couriers.hangs.failing) {
+      const next = Math.min(nextLateCall ?? Infinity, await this.serially(() => this.nextScheduled(roomId, scheduledRetry)));
+      if (next !== Infinity) await this.wakeAt(roomId, next);
       return;
     }
-    // Looked for and forgotten in one turn, so that a call that starts to wait meanwhile, or an upload
-    // that starts, which each set the alarm, isn't left without it.
+    // Looked for and forgotten in one turn, so that a call that starts to wait meanwhile, an upload that
+    // starts, or a message scheduled, which each set the alarm, isn't left without it.
     const next = await this.serially(async () => {
-      const [unfinished, lateCall] = await Promise.all([this.blobsFor(roomId).oldestUnfinished(), this.waitingCallsFor(roomId).nextLate()]);
-      const next = Math.min(unfinished === null ? Infinity : Date.parse(unfinished) + UNFINISHED_UPLOAD_KEPT_MS, lateCall ?? Infinity);
+      const [unfinished, lateCall, scheduled] = await Promise.all([
+        this.blobsFor(roomId).oldestUnfinished(),
+        this.waitingCallsFor(roomId).nextLate(),
+        this.nextScheduled(roomId, scheduledRetry),
+      ]);
+      const next = Math.min(unfinished === null ? Infinity : Date.parse(unfinished) + UNFINISHED_UPLOAD_KEPT_MS, lateCall ?? Infinity, scheduled);
       if (next === Infinity) await this.ctx.storage.delete(UNDELIVERED_ROOM);
       return next;
     });
@@ -623,23 +778,23 @@ export class ChatRoom extends DurableObject<Env> {
    * Erases what's left of deleted room `roomId` once R2 has deleted its files: its revocations, and the
    * object's own storage, which on DO SQLite is everything it kept. An object with nothing stored ceases
    * to exist. Until R2 has, the alarm tries again later, since the room's record of its files goes too.
-   * So does the list of what the SFU has yet to close of the room's huddle, which the alarm comes
+   * So does the list of what the SFU has yet to close of the room's hang, which the alarm comes
    * sooner for: it asks the SFU again, and erases nothing before the room was to be erased.
    */
   private async erase(roomId: RoomId): Promise<void> {
-    if (await this.huddle.closeUnclosed()) return this.ctx.storage.setAlarm(Date.now() + HUDDLE_CHECK_MS);
+    if (await this.hang.closeUnclosed()) return this.ctx.storage.setAlarm(Date.now() + HANG_CHECK_MS);
     const due = await this.ctx.storage.get<number>(ERASE_DUE);
     if (due !== undefined && due > Date.now()) return this.ctx.storage.setAlarm(due);
-    const { workspace, index, files, huddles } = this.couriersFor(roomId);
+    const { workspace, index, files, hangs } = this.couriersFor(roomId);
     await files.retry();
     if (files.failing) return this.ctx.storage.setAlarm(Date.now() + ERASE_RETRY_MS);
     // A call still out would read its log once the tables are gone, which makes them again.
-    await Promise.all([workspace.settled(), index.settled(), huddles.settled()]);
+    await Promise.all([workspace.settled(), index.settled(), hangs.settled()]);
     await this.serially(async () => {
       await this.revocationsFor(roomId).forget();
       await this.ctx.storage.deleteAll();
       // Its tables went too, so anything after this would open the database afresh, making them again.
-      this.db = this.store = this.revocations = this.log = this.blobs = this.waitingCalls = null;
+      this.db = this.store = this.revocations = this.log = this.blobs = this.waitingCalls = this.scheduled = null;
       this.erased = true;
     });
   }
@@ -664,14 +819,16 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Deletes up to `limit` of the messages here of `userId`, who deleted their account, whenever they
-   * wrote them, as `removeMessagesBy` does, then once none are left, up to `limit` of the boosts they
-   * gave others' messages, telling everyone in the room of each, and answers whether any of theirs are
-   * left. Once none are, what's kept of their messages for their threads' replies takes the name a
-   * deleted account goes by.
+   * Forgets what `userId`, who deleted their account, has scheduled here, which nobody is to send now,
+   * then deletes up to `limit` of their messages here, whenever they wrote them, as `removeMessagesBy`
+   * does, then once none are left, up to `limit` of the boosts they gave others' messages, telling
+   * everyone in the room of each, and answers whether any of theirs are left. Once none are, what's kept
+   * of their messages for their threads' replies takes the name a deleted account goes by, and the room
+   * forgets the join lines it wrote for them.
    */
   async removeEverythingBy(roomId: RoomId, userId: UserId, limit: number): Promise<boolean> {
     return this.serially(async () => {
+      await this.scheduledFor(roomId).forgetBy(userId);
       const store = this.storeFor(roomId);
       const ids = await store.messageIdsBy(userId, limit + 1, null);
       if (ids.length > 0) {
@@ -687,6 +844,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (boosts.length > limit) return true;
       }
       await store.renameAuthor(userId, DELETED_PERSON_NAME);
+      await store.forgetJoinLinesOf(userId);
       return false;
     });
   }
@@ -707,6 +865,64 @@ export class ChatRoom extends DurableObject<Env> {
    */
   async messagesWithIds(roomId: RoomId, ids: string[]): Promise<Message[]> {
     return this.serially(() => this.storeFor(roomId).withIds(ids));
+  }
+
+  /** Parents and newest replies for each thread in `wanted` (DO SQLite `/api/threads` loader). */
+  async threadsWithReplies(roomId: RoomId, wanted: Array<{ threadId: string; replyLimit: number }>): Promise<Array<{ threadId: string } & ThreadSnapshot>> {
+    return this.serially(() => this.storeFor(roomId).threadsWithReplies(wanted));
+  }
+
+  /** One page of replies for `parentId` (newest, or older than `before`), oldest first. */
+  async threadReplies(roomId: RoomId, parentId: string, before: string | undefined, limit: number): Promise<ThreadRepliesPage> {
+    return this.serially(() => this.storeFor(roomId).repliesPage(parentId, before, limit));
+  }
+
+  /** Validates an undeleted top-level message for manual follow and returns its latest reply time, or null. */
+  async threadTarget(roomId: RoomId, threadId: string): Promise<{ latestAt: string | null } | null> {
+    return this.serially(() => this.storeFor(roomId).parentSummary(threadId));
+  }
+
+  /**
+   * Whether `userId` follows the thread of message `parentId` with no follow of theirs saying, as
+   * `thread.open` decides it: in a DM of two (`directPair`), as the message's author or someone it
+   * mentions, or as someone who wrote a reply or was mentioned in one. Null if the room has no such message.
+   */
+  async followsByDefault(roomId: RoomId, parentId: string, userId: UserId, directPair: boolean): Promise<boolean | null> {
+    return this.serially(async () => {
+      const store = this.storeFor(roomId);
+      const parent = await store.find(parentId);
+      if (!parent || parent.parentId !== undefined) return null;
+      if (directPair || parent.creator.id === userId || parent.mentions.some((person) => person.id === userId)) return true;
+      return store.participatedInThread(parentId, userId);
+    });
+  }
+
+  /**
+   * Posts an inline reply to `parentId` from HTTP (`POST /api/rooms/:id/threads/:threadId/replies`),
+   * idempotent on `clientMessageId`, going through the standard `inThread` → `prepare` → `create` pipeline.
+   * Answers `{ message, parent }`, a refusal string (`MESSAGE_GONE` / body error), or `null` if revoked/deleted.
+   */
+  async postThreadReply(
+    roomId: RoomId,
+    sender: Uploader,
+    parentId: string,
+    reply: { clientMessageId: string; body: string; alsoSend: boolean },
+  ): Promise<ThreadReplyCreated | string | null> {
+    return this.serially(async () => {
+      if ((await this.isDeleted()) || (await this.revocationsFor(roomId).refuse(sender.tags, sender.authorizedAt))) return null;
+      const store = this.storeFor(roomId);
+      const existing = await store.findSent(sender.user, reply.clientMessageId);
+      if (existing) {
+        if (existing.parentId !== parentId) return MESSAGE_GONE;
+        const parent = await store.find(parentId);
+        return { message: existing, parent };
+      }
+      const inThread = await this.inThread(store, parentId, reply.alsoSend);
+      if (inThread === null) return MESSAGE_GONE;
+      const body = await this.prepare(reply.body);
+      if (typeof body === "string") return body;
+      return this.createMessage(store, sender.user, reply.clientMessageId, body, new Date().toISOString(), { inThread });
+    });
   }
 
   /** Everyone who wrote or reacted in the room, for the Workspace to keep when it registers a legacy room. */
@@ -741,19 +957,62 @@ export class ChatRoom extends DurableObject<Env> {
    * `threadId` names, only there, if it names one, but as a reply is posted, which goes to no bot. So
    * an app calls neither a webhook, @ember nor an agent, even in a direct message with one, where a
    * message needs no mention to. Answers the message, why the room keeps nothing of it, `MESSAGE_GONE`
-   * when it has no such thread, or null once the room has heard that they were taken out of it, that it
-   * was made private, for an app that reaches only open rooms, or that it was deleted, after the
-   * Workspace checked, as it turns away a socket then.
+   * when it has no such thread, or null once the room has heard that they were taken out of it, that
+   * their account became its address's owner's (`claimTag`), that it was made private, for an app that
+   * reaches only open rooms, or that it was deleted, after the Workspace checked, as it turns away a
+   * socket then. `preview`, of its first link, goes below it, as the composer adds one, unless the room
+   * can't keep it with the message.
    */
-  async createOutsideMessage(roomId: RoomId, { user, tags, authorizedAt }: OutsideSender, markup: string, threadId?: string): Promise<Message | string | null> {
+  async createOutsideMessage(
+    roomId: RoomId,
+    { user, tags, authorizedAt }: OutsideSender,
+    markup: string,
+    threadId?: string,
+    preview: LinkPreview | null = null,
+  ): Promise<Message | string | null> {
     return this.serially(async () => {
       if (await this.revocationsFor(roomId).refuse(tags, authorizedAt)) return null;
       const store = this.storeFor(roomId);
       const inThread = threadId === undefined ? undefined : await this.inThread(store, threadId, false);
       if (inThread === null) return MESSAGE_GONE;
-      const body = await this.prepare(markup);
+      // The tool checked the message's length, but not with the preview, which can take it past what a message holds.
+      const withPreview = preview && `${markup}${previewAttachment(preview)}`;
+      const previewed = withPreview && withPreview.length <= MAX_MESSAGE_HTML_LENGTH ? await this.prepare(withPreview) : null;
+      const body = previewed && typeof previewed !== "string" ? previewed : await this.prepare(markup);
       if (typeof body === "string") return body;
       return this.create(store, user, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
+    });
+  }
+
+  /**
+   * Posts `markup`, @ember's welcome to someone who has just joined, which mentions them, as the Workspace
+   * let @ember in (`Workspace.welcomeInFirstRoom`): as its answers are posted, as a reply, which reaches
+   * the room and the person it mentions as any message does, but goes to no bot, so that no webhook, no
+   * agent and not @ember itself answers it. Their join line, `joined`, when the room is to show one,
+   * comes first, as Slack says who joined before anyone welcomes them, and the Workspace's outbox finds
+   * it written already. Answers why the room keeps nothing of the welcome, as when it's been deleted, or
+   * has heard that @ember left it, after the Workspace checked, or else null.
+   */
+  async postWelcome(roomId: RoomId, { bot, authorizedAt }: BotAccess, markup: string, joined: JoinLine | null = null): Promise<string | null> {
+    return this.serially(async () => {
+      if (await this.isDeleted()) return "the room is gone";
+      const store = this.storeFor(roomId);
+      if (joined) await this.writeJoinLines(store, [joined]);
+      if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return answererGone(bot.id);
+      const body = await this.prepare(markup);
+      if (typeof body === "string") return body;
+      await this.create(store, bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply" });
+      return null;
+    });
+  }
+
+  /**
+   * Writes the join lines of `lines` the room doesn't have yet, as the Workspace's outbox sends them
+   * (`Workspace.deliverJoinLines`), and tells everyone in the room. A room deleted since keeps none.
+   */
+  async postJoinLines(roomId: RoomId, lines: JoinLine[]): Promise<void> {
+    return this.serially(async () => {
+      if (!(await this.isDeleted())) await this.writeJoinLines(this.storeFor(roomId), lines);
     });
   }
 
@@ -770,9 +1029,9 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * A page of the room's messages for an AI app that reads it as someone in it (`outside/tools`): the
-   * page `cursor` names, or null when the cursor isn't one of them. The room isn't counted, as it is for
-   * a bot, since on D1 counting reads a row for every message.
+   * A page of the room's messages for an AI app that reads it as someone in it (`outside/tools`), or for
+   * @ember and the agents (`roomTools`): the page `cursor` names, or null when the cursor isn't one of
+   * them. The room isn't counted, as it is for a bot, since on D1 counting reads a row for every message.
    */
   async outsidePage(roomId: RoomId, cursor: PageCursor): Promise<Omit<TimelinePage, "around"> | null> {
     return this.serially(() => this.storeFor(roomId).pageAt(cursor, HISTORY_PAGE_SIZE));
@@ -895,6 +1154,8 @@ export class ChatRoom extends DurableObject<Env> {
         clientMessageId: file.clientMessageId,
         parentId: file.parentId ?? null,
         alsoSent: file.alsoSend === true,
+        waveform: file.waveform ?? null,
+        duration: file.duration ?? null,
       };
       await this.blobsFor(roomId).create(blob, new Date(startedAt).toISOString());
       return { key };
@@ -949,6 +1210,14 @@ export class ChatRoom extends DurableObject<Env> {
     return this.serially(async () => {
       if (await this.revocationsFor(roomId).refuse(uploader.tags, uploader.authorizedAt)) return null;
       return this.blobsFor(roomId).recordPreview(key, uploader.user.id, size);
+    });
+  }
+
+  /** Records the provider multipart upload id of a direct-to-storage upload so completion and purge can use it. */
+  async recordDirectMultipart(roomId: RoomId, uploader: Uploader, key: string, multipartUploadId: string): Promise<void> {
+    return this.serially(async () => {
+      if (await this.revocationsFor(roomId).refuse(uploader.tags, uploader.authorizedAt)) return;
+      await this.blobsFor(roomId).setMultipartUpload(key, uploader.user.id, multipartUploadId);
     });
   }
 
@@ -1046,7 +1315,7 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
-    if (this.huddle.has(ws)) return this.huddle.message(ws, raw);
+    if (this.hang.has(ws)) return this.hang.message(ws, raw);
     if (isTooLarge(raw, MAX_ROOM_FRAME_SIZE)) return closeTooLarge(ws);
     const frame = typeof raw === "string" ? parseClientFrame(raw) : null;
     if (!frame) return this.send(ws, { type: "error", message: "Unrecognized frame" });
@@ -1060,22 +1329,19 @@ export class ChatRoom extends DurableObject<Env> {
         await this.handle(ws, user, this.storeFor(roomId), frame);
       } catch (error) {
         console.error("ChatRoom frame failed", frame.type, error);
-        const clientMessageId = frame.type === "message.create" ? frame.clientMessageId : undefined;
-        const clientMessageIds = frame.type === "message.check" ? frame.clientMessageIds : undefined;
-        const clickId = frame.type === "card.click" ? frame.clickId : undefined;
-        this.send(ws, { type: "error", message: "Something went wrong", clientMessageId, clientMessageIds, clickId, failed: frame.type });
+        this.send(ws, { type: "error", message: "Something went wrong", ...aboutOf(frame), failed: frame.type });
       }
     });
   }
 
   override async webSocketClose(ws: WebSocket, code: number): Promise<void> {
     ws.close(RESERVED_CLOSE_CODES.has(code) ? 1000 : code, "Closing");
-    if (this.huddle.has(ws)) return this.huddle.left(ws);
+    if (this.hang.has(ws)) return this.hang.left(ws);
     await this.serially(async () => this.leave(ws));
   }
 
   override async webSocketError(ws: WebSocket): Promise<void> {
-    if (this.huddle.has(ws)) return this.huddle.left(ws);
+    if (this.hang.has(ws)) return this.hang.left(ws);
     await this.serially(async () => this.leave(ws));
   }
 
@@ -1093,21 +1359,36 @@ export class ChatRoom extends DurableObject<Env> {
   private async handle(ws: WebSocket, user: User, store: MessageStore, frame: ClientFrame): Promise<void> {
     const now = new Date().toISOString();
     if (CHANGES.has(frame.type) && (ws.deserializeAttachment() as Attachment).banned) {
-      const clientMessageId = frame.type === "message.create" ? frame.clientMessageId : undefined;
-      const clickId = frame.type === "card.click" ? frame.clickId : undefined;
-      return this.send(ws, { type: "error", message: BANNED, clientMessageId, clickId, failed: frame.type });
+      return this.send(ws, { type: "error", message: BANNED, ...aboutOf(frame), failed: frame.type });
     }
 
     switch (frame.type) {
       case "message.create": {
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, clientMessageId: frame.clientMessageId, failed: frame.type });
-        const inThread = frame.parentId === undefined ? undefined : await this.inThread(store, frame.parentId, frame.alsoSend === true);
-        if (inThread === null) return this.send(ws, { type: "error", message: MESSAGE_GONE, clientMessageId: frame.clientMessageId, failed: frame.type });
-        const body = await this.prepare(frame.body);
-        if (typeof body === "string") return this.send(ws, { type: "error", message: body, clientMessageId: frame.clientMessageId, failed: frame.type, ...rewriting(body) });
-        await this.create(store, user, frame.clientMessageId, body, now, { inThread });
+        const refused = await this.postWritten(store, user, frame, now);
+        if (refused !== null) return this.send(ws, { type: "error", message: refused, clientMessageId: frame.clientMessageId, failed: frame.type, ...rewriting(refused) });
         // Everyone else takes the message as its author's stop.
         markTyping(ws, false);
+        return;
+      }
+      case "message.schedule": {
+        if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, clientMessageId: frame.clientMessageId, failed: frame.type });
+        const refused = await this.schedule(store, user, frame, authorizedAtOf(ws));
+        if (refused !== null) return this.send(ws, { type: "error", message: refused, clientMessageId: frame.clientMessageId, failed: frame.type });
+        return;
+      }
+      case "scheduled.edit":
+      case "scheduled.reschedule":
+      case "scheduled.send":
+      case "scheduled.delete": {
+        if (frame.type === "scheduled.edit" && isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, scheduledId: frame.scheduledId, failed: frame.type });
+        const refused = await this.changeScheduled(store, user, frame, authorizedAtOf(ws));
+        // Their tabs hear what they have scheduled now, whatever it came to, naming the message to the tab that
+        // asked for an edit the room has made. A refusal comes last, so that nothing the tab hears after its
+        // answer is taken for the answer to its next edit of the message.
+        const edited = frame.type === "scheduled.edit" && refused === null;
+        await this.tellScheduled(store.roomId, user.id, edited ? { by: ws, scheduledId: frame.scheduledId } : undefined);
+        if (refused !== null) this.send(ws, { type: "error", message: refused, scheduledId: frame.scheduledId, failed: frame.type });
         return;
       }
       case "message.update": {
@@ -1115,7 +1396,8 @@ export class ChatRoom extends DurableObject<Env> {
         if (!message || !(await this.canAdminister(user, message))) return this.refuse(ws, "You can only edit your own messages");
         if (isOutdated(ws)) return this.send(ws, { type: "error", message: OUTDATED, failed: frame.type });
         if (message.cards) return this.send(ws, { type: "error", message: HAS_CARDS, failed: frame.type });
-        if (message.huddle) return this.send(ws, { type: "error", message: OF_A_HUDDLE, failed: frame.type });
+        if (message.huddle) return this.send(ws, { type: "error", message: OF_A_HANG, failed: frame.type });
+        if (message.joined) return this.send(ws, { type: "error", message: A_JOIN_LINE, failed: frame.type });
         const body = await this.prepare(frame.body);
         if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
         await this.edit(store, message, body, now);
@@ -1146,7 +1428,9 @@ export class ChatRoom extends DurableObject<Env> {
       }
       case "boost.delete": {
         const boost = await store.findBoost(frame.boostId);
-        if (!boost || boost.booster.id !== user.id) return this.refuse(ws, "You can only remove your own reactions");
+        // One that's gone already was removed by a repeated click, as a reaction's chip sends on a double tap.
+        if (!boost) return;
+        if (boost.booster.id !== user.id) return this.refuse(ws, "You can only remove your own reactions");
         return this.removeBoost(store, boost);
       }
       case "pin.create": {
@@ -1163,6 +1447,7 @@ export class ChatRoom extends DurableObject<Env> {
       case "typing.stop": {
         const typing = frame.type === "typing.start";
         markTyping(ws, typing);
+        if (typing) this.typedAt.set(ws, Date.now());
         return this.broadcast({ type: "typing", user, typing }, ws);
       }
       case "history.before": {
@@ -1183,13 +1468,38 @@ export class ChatRoom extends DurableObject<Env> {
       case "thread.open": {
         const attachment = ws.deserializeAttachment() as Attachment;
         ws.serializeAttachment({ ...attachment, thread: frame.parentId } satisfies Attachment);
-        return this.send(ws, { type: "thread.opened", parentId: frame.parentId, ...(await store.thread(frame.parentId, HISTORY_PAGE_SIZE)) });
+        const [thread, cards, state] = await Promise.all([
+          store.thread(frame.parentId, HISTORY_PAGE_SIZE),
+          this.waitingCallsFor(store.roomId).cardsFor(user.id),
+          workspace(this.env).threadState(user.id, store.roomId, frame.parentId),
+        ]);
+        // A hang's thread can open before the room has written its message, and is viewed from then on.
+        if (thread.parent && attachment.visible) await this.readThread(store.roomId, user.id, frame.parentId);
+        // With the cards of the calls asked in the thread that wait on them, as a welcome brings the room's.
+        const ephemeral = isOutdated(ws) ? [] : cards.filter((message) => message.parentId === frame.parentId);
+        let following = false;
+        if (state.following !== null) {
+          following = state.following;
+        } else if (thread.parent !== null) {
+          const inLoaded =
+            state.directPair ||
+            thread.parent.creator.id === user.id ||
+            thread.parent.mentions.some((person) => person.id === user.id) ||
+            thread.messages.some((message) => message.creator.id === user.id || message.mentions.some((person) => person.id === user.id));
+          const oldestLoaded = thread.messages[0]?.id;
+          following = inLoaded || (thread.hasMore && oldestLoaded !== undefined && (await store.participatedInThreadBefore(frame.parentId, oldestLoaded, user.id)));
+        }
+        return this.send(ws, {
+          type: "thread.opened",
+          parentId: frame.parentId,
+          ...thread,
+          ...(ephemeral.length > 0 && { ephemeral }),
+          ...(thread.parent && { following, unreadAt: state.unreadAt, unreadMessageId: state.unreadMessageId }),
+        });
       }
-      case "thread.close": {
-        const { thread, ...attachment } = ws.deserializeAttachment() as Attachment;
-        if (thread === frame.parentId) ws.serializeAttachment(attachment satisfies Attachment);
+      case "thread.close":
+        this.closeThread(ws, frame.parentId);
         return;
-      }
       case "thread.before": {
         const { messages, hasMore } = await store.repliesBefore(frame.parentId, frame.before, frame.limit ?? HISTORY_PAGE_SIZE);
         return this.send(ws, { type: "thread.history", parentId: frame.parentId, before: frame.before, messages, hasMore });
@@ -1197,13 +1507,13 @@ export class ChatRoom extends DurableObject<Env> {
       case "presence.visible": {
         const attachment = ws.deserializeAttachment() as Attachment;
         ws.serializeAttachment({ ...attachment, visible: frame.visible, heardAt: Date.now() } satisfies Attachment);
-        // Coming back to a tab showing the room reads it.
+        // Coming back to a tab showing the room reads it, and any thread open in it.
         if (frame.visible && !attachment.apart) await this.read(store.roomId, user.id);
+        if (frame.visible && attachment.thread !== undefined) await this.readThread(store.roomId, user.id, attachment.thread);
         return;
       }
       case "card.click": {
-        const message = await this.findUndeleted(store, frame.messageId);
-        const button = message?.cards && actingButton(message.cards, clickedIn(frame));
+        const button = await this.clickedButton(store, frame);
         const waiting = this.clicking.get(user.id) ?? 0;
         const refused = !button ? BUTTON_GONE : waiting >= CLICKS_WAITING_EACH ? TOO_MANY_CLICKS : null;
         if (refused) return this.send(ws, { type: "error", message: refused, clickId: frame.clickId, failed: frame.type });
@@ -1220,7 +1530,7 @@ export class ChatRoom extends DurableObject<Env> {
   /**
    * Who sees a message in the room as it comes: everyone viewing the room, and for a reply sent there
    * from the thread it's `inThread`, everyone viewing that thread too, as someone is who has it open
-   * apart from the room, in its huddle.
+   * apart from the room, in its hang.
    */
   private viewersOfNew(inThread?: InThread): UserId[] {
     const viewers = viewersOf(this.ctx);
@@ -1228,23 +1538,232 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Stores a message from `user`, as `posting` says, tells everyone in the room, and its parent as it is
-   * now for a reply in a thread, and sends the Workspace and the search index their logs, which the
-   * message is in, answering it.
+   * Posts `written` as `user`'s message at `now`, in its thread if it names one, as `create` posts one,
+   * and answers why the room keeps nothing of it, if it doesn't.
    */
-  private async create(store: MessageStore, user: User, clientMessageId: string, body: StoredBody, now: string, { kind, posted, inThread }: Posting = {}): Promise<Message> {
+  private async postWritten(store: MessageStore, user: User, written: Written, now: string): Promise<string | null> {
+    const inThread = written.parentId === undefined ? undefined : await this.inThread(store, written.parentId, written.alsoSend === true);
+    if (inThread === null) return MESSAGE_GONE;
+    const body = await this.prepare(written.body);
+    if (typeof body === "string") return body;
+    await this.create(store, user, written.clientMessageId, body, now, { inThread });
+    return null;
+  }
+
+  /**
+   * Keeps the message `frame` schedules, `user`'s, to send at its time, which is to come, while they have
+   * fewer than `MAX_SCHEDULED_MESSAGES` scheduled here, telling their tabs here, and has the alarm come
+   * for it, from a tab the Workspace let in at `authorizedAt`. Answers why the room keeps nothing of it, if
+   * it doesn't. A frame sent again keeps its message once.
+   */
+  private async schedule(store: MessageStore, user: User, frame: Extract<ClientFrame, { type: "message.schedule" }>, authorizedAt: string): Promise<string | null> {
+    const sendAt = Date.parse(frame.sendAt);
+    if (!isSchedulable(sendAt)) return SCHEDULE_TIME_REFUSED;
+    const scheduled = this.scheduledFor(store.roomId);
+    const theirs = await scheduled.of(user.id);
+    if (!theirs.some(({ clientMessageId }) => clientMessageId === frame.clientMessageId)) {
+      if (theirs.length >= MAX_SCHEDULED_MESSAGES) return TOO_MANY_SCHEDULED;
+      if (frame.parentId !== undefined && !(await this.inThread(store, frame.parentId, false))) return MESSAGE_GONE;
+      const body = await this.prepare(frame.body);
+      if (typeof body === "string") return body;
+      const { clientMessageId, parentId, alsoSend } = frame;
+      const message = {
+        id: crypto.randomUUID(),
+        creatorId: user.id,
+        clientMessageId,
+        body: body.html,
+        sendAt: frame.sendAt,
+        authorizedAt,
+        ...(parentId !== undefined && { parentId, alsoSend: alsoSend === true }),
+      };
+      await scheduled.keep(message, new Date().toISOString());
+      await this.wakeInTurnAt(store.roomId, sendAt);
+    }
+    await this.tellScheduled(store.roomId, user.id);
+    return null;
+  }
+
+  /**
+   * Edits, moves, sends or deletes the scheduled message `frame` names, if it's `user`'s, from a tab the
+   * Workspace let in at `authorizedAt`, and answers why nothing changed, if nothing did.
+   */
+  private async changeScheduled(
+    store: MessageStore,
+    user: User,
+    frame: Extract<ClientFrame, { type: "scheduled.edit" | "scheduled.reschedule" | "scheduled.send" | "scheduled.delete" }>,
+    authorizedAt: string,
+  ): Promise<string | null> {
+    const scheduled = this.scheduledFor(store.roomId);
+    const message = await scheduled.find(frame.scheduledId);
+    if (!message || message.creatorId !== user.id) return SCHEDULED_GONE;
+    switch (frame.type) {
+      case "scheduled.edit": {
+        const body = await this.prepare(frame.body);
+        if (typeof body === "string") return body;
+        await scheduled.edit(message.id, body.html, authorizedAt);
+        return null;
+      }
+      case "scheduled.reschedule": {
+        const sendAt = Date.parse(frame.sendAt);
+        if (!isSchedulable(sendAt)) return SCHEDULE_TIME_REFUSED;
+        await scheduled.move(message.id, frame.sendAt, authorizedAt);
+        await this.wakeInTurnAt(store.roomId, sendAt);
+        return null;
+      }
+      case "scheduled.send":
+        return this.sendScheduled(store, user, message);
+      case "scheduled.delete":
+        await scheduled.remove(message.id);
+        return null;
+    }
+  }
+
+  /**
+   * Sends `message`, scheduled here, as `writer`'s, now, as `message.create` would have, and forgets it, or
+   * keeps it saying why it couldn't be sent, which it answers. One sent already isn't sent again, as when an
+   * alarm that sent it was cut off before it could forget it, or a batch D1 said had failed had saved it.
+   */
+  private async sendScheduled(store: MessageStore, writer: User, message: KeptScheduled): Promise<string | null> {
+    const scheduled = this.scheduledFor(store.roomId);
+    const [sent] = await store.storedClientMessageIds(writer, [message.clientMessageId]);
+    const refused = sent === undefined ? await this.postWritten(store, writer, message, new Date().toISOString()) : null;
+    const failure = refused === MESSAGE_GONE ? THREAD_DELETED : refused;
+    if (failure === null) await scheduled.remove(message.id);
+    else await scheduled.fail(message.id, failure);
+    return failure;
+  }
+
+  /**
+   * Sends the messages scheduled here that are due, the soonest `SCHEDULED_SENT_AT_ONCE`, each as its
+   * writer's, if the Workspace has them in the room still (`sendDue`), telling each writer's tabs here, and
+   * answers when the alarm may come back for those due then: a minute later, rather than at once, after
+   * one couldn't be sent for now, as when the Workspace couldn't be asked.
+   */
+  private async sendDueScheduled(roomId: RoomId): Promise<number> {
+    const due = await this.serially(() => this.scheduledFor(roomId).due(new Date().toISOString()));
+    const writers = new Set<UserId>();
+    let retryAt = 0;
+    for (const message of due) {
+      try {
+        // Asked first, for each, as the room's turn waits on nobody, and checked in its turn against revocations since.
+        const authorizedAt = Date.now();
+        const writer = await workspace(this.env).scheduledWriter(roomId, message.creatorId, message.authorizedAt);
+        await this.serially(() => this.sendDue(roomId, message, writer, authorizedAt));
+        writers.add(message.creatorId);
+      } catch (error) {
+        console.error(`Couldn't send scheduled message ${message.id}; trying again later`, error);
+        retryAt = Date.now() + SCHEDULED_RETRY_MS;
+        break;
+      }
+    }
+    await this.serially(async () => {
+      for (const writerId of writers) await this.tellScheduled(roomId, writerId);
+    });
+    return retryAt;
+  }
+
+  /**
+   * Sends `due`, a scheduled message that was due, as `writer`'s, whom the Workspace had in the room at
+   * `authorizedAt`, unless it's been moved, sent or deleted since, as from its writer's tab. Forgets it once
+   * its writer isn't in the room: the Workspace had them in it no longer, or they've lost access since. Keeps
+   * one from before their account was theirs alone for them to send, as someone else may have written it,
+   * and leaves one changed from another tab since the Workspace was asked for the alarm to ask about again,
+   * as it does one whose writer's account became theirs alone since (`claimTag`). The Workspace's word, held
+   * up too long to trust, as by a busy room, is asked for again later, as when the Workspace couldn't be
+   * asked, rather than taken as its writer gone.
+   */
+  private async sendDue(roomId: RoomId, due: KeptScheduled, writer: User | "claimed since" | null, authorizedAt: number): Promise<void> {
+    if (await this.isDeleted()) return;
+    const scheduled = this.scheduledFor(roomId);
+    const message = await scheduled.find(due.id);
+    if (!message || message.failure !== undefined || message.sendAt > new Date().toISOString()) return;
+    if (heldUpTooLong(authorizedAt)) throw new Error("The Workspace's word on who's in the room was held up too long to trust");
+    const revocations = this.revocationsFor(roomId);
+    if (!writer || (await revocations.refuse([message.creatorId], authorizedAt))) return scheduled.remove(message.id);
+    if (message.authorizedAt !== due.authorizedAt) return;
+    if (writer === "claimed since") return scheduled.fail(message.id, SCHEDULED_BEFORE_YOURS);
+    if (await revocations.refuse([claimTag(message.creatorId)], authorizedAt)) return;
+    await this.sendScheduled(this.storeFor(roomId), writer, message);
+  }
+
+  /**
+   * Tells `userId`'s tabs here what they have scheduled here now, and the socket that `asked` for an edit the
+   * room has made, if one did, which one it edited.
+   */
+  private async tellScheduled(roomId: RoomId, userId: UserId, asked?: { by: WebSocket; scheduledId: string }): Promise<void> {
+    const sockets = this.roomSockets(userId).filter((socket) => socket !== asked?.by);
+    if (sockets.length === 0 && !asked) return;
+    const messages = (await this.scheduledFor(roomId).of(userId)).map(listed);
+    for (const socket of sockets) this.send(socket, { type: "scheduled", messages });
+    if (asked) this.send(asked.by, { type: "scheduled", messages, edited: asked.scheduledId });
+  }
+
+  /** When the alarm is to come back for the messages scheduled here, not before `notBefore`: Infinity while none is to be sent. */
+  private async nextScheduled(roomId: RoomId, notBefore: number): Promise<number> {
+    const due = await this.scheduledFor(roomId).nextDue();
+    return due === null ? Infinity : Math.max(due, notBefore);
+  }
+
+  /**
+   * Stores a message from `user`, as `posting` says, notifying whom its special mentions do, tells
+   * everyone in the room, and its parent as it is now for a reply in a thread, and sends the Workspace
+   * and the search index their logs, which the message is in, answering it.
+   */
+  private async create(store: MessageStore, user: User, clientMessageId: string, body: StoredBody, now: string, posting: Posting = {}): Promise<Message> {
+    return (await this.createMessage(store, user, clientMessageId, body, now, posting)).message;
+  }
+
+  /** Same as `create`, also returning the updated parent message when posting a thread reply. */
+  private async createMessage(store: MessageStore, user: User, clientMessageId: string, body: StoredBody, now: string, posting: Posting = {}): Promise<ThreadReplyCreated> {
+    const { kind, posted, inThread } = posting;
+    const notifying = await this.notifying(store.roomId, user, body, posting);
     // Before the batch, which on D1 may save the message even when it fails.
     if (!inThread || inThread.alsoSend) this.readers.clear();
-    const { message, seq, parent } = await store.create(sortableId(), clientMessageId, user, body, now, kind, posted, inThread);
+    if (inThread) this.threadReaders.delete(inThread.parent.id);
+    const { message, seq, parent } = await store.create(sortableId(), clientMessageId, user, notifying, now, kind, posted, inThread);
+    if (inThread) this.threadSeenBy.set(message.id, viewersOf(this.ctx, undefined, inThread.parent.id));
     if (!inThread || inThread.alsoSend) this.seenBy.set(message.id, this.viewersOfNew(inThread));
     this.broadcast({ type: "message.created", message, seq });
     if (parent) this.broadcast({ type: "message.updated", ...parent });
     const couriers = this.couriersFor(store.roomId);
     couriers.workspace.deliver();
     couriers.index.deliver();
-    // A reply in a huddle's thread is counted in the list of the huddles that are over, once it is.
-    if (inThread?.parent.huddle) couriers.huddles.deliver();
-    return message;
+    // A reply in a hang's thread is counted in the list of the hangs that are over, once it is.
+    if (inThread?.parent.huddle) couriers.hangs.deliver();
+    return { message, parent: parent?.message ?? null };
+  }
+
+  /**
+   * Stores the join lines of `lines` the room doesn't have yet (`MessageStore.createJoinLines`) and tells
+   * everyone in the room of each. Nothing goes to the Workspace or the search index, since a join line
+   * marks no room unread, notifies nobody, and isn't found by a search.
+   */
+  private async writeJoinLines(store: MessageStore, lines: JoinLine[]): Promise<void> {
+    for (const created of await store.createJoinLines(lines, new Date().toISOString())) this.broadcast({ type: "message.created", ...created });
+  }
+
+  /**
+   * `body` as a new message from `user`, posted as `posting` says, keeps it, with whom it notifies with
+   * the special mentions it makes: the widest of those the Workspace says notify the room from them, as
+   * Slack notifies each person once, and the rest kept as the plain text they show, as Slack keeps a
+   * mention its sender may not use. Only a message sent to the room notifies, not a reply in a thread,
+   * nor a reply to a bot's delivery, an AI's answer or what an AI app sends (a "reply"), and none does
+   * while the Workspace can't say.
+   */
+  private async notifying(roomId: RoomId, user: User, body: StoredBody, { kind = "message", inThread }: Posting): Promise<StoredBody> {
+    const made = body.specialMentions ?? [];
+    if (made.length === 0 || kind !== "message" || inThread) return body;
+    let notifying: SpecialMention[];
+    try {
+      notifying = await workspace(this.env).notifyingMentions(roomId, user.id);
+    } catch (error) {
+      console.error("Could not ask whom a message's special mentions notify, so it notifies nobody", error);
+      return body;
+    }
+    const allowed = made.filter((mention) => notifying.includes(mention));
+    const refused = made.filter((mention) => !notifying.includes(mention));
+    const kept = refused.length === 0 ? body : { ...body, html: specialMentionsAsText(body.html, refused), specialMentions: allowed };
+    return { ...kept, notifies: widestOf(allowed) };
   }
 
   /**
@@ -1265,7 +1784,7 @@ export class ChatRoom extends DurableObject<Env> {
    */
   private async startArriving(roomId: RoomId, uploaderId: UserId, { filename, declaredType }: Pick<ArrivingFile, "filename" | "declaredType">, startedAt: number): Promise<string> {
     const key = base36(KEY_LENGTH);
-    const blob = { id: key, uploaderId, filename, contentType: declaredType, byteSize: 0, clientMessageId: null, parentId: null, alsoSent: false };
+    const blob = { id: key, uploaderId, filename, contentType: declaredType, byteSize: 0, clientMessageId: null, parentId: null, alsoSent: false, waveform: null, duration: null };
     await this.blobsFor(roomId).create(blob, new Date(startedAt).toISOString());
     return key;
   }
@@ -1282,10 +1801,11 @@ export class ChatRoom extends DurableObject<Env> {
    * and answers the message as it is now.
    */
   private async attach(store: MessageStore, message: Message, posted: PostedFile | null, now: string): Promise<Message> {
-    const { message: attached, seq } = await store.updateAttachment(message, posted, now);
+    const { message: attached, seq, inThread } = await store.updateAttachment(message, posted, now);
     this.broadcast({ type: "message.updated", message: attached, seq });
     const couriers = this.couriersFor(store.roomId);
     couriers.index.deliver();
+    if (inThread) couriers.workspace.deliver();
     if (message.attachment) couriers.files.deliver();
     return attached;
   }
@@ -1293,14 +1813,31 @@ export class ChatRoom extends DurableObject<Env> {
   /**
    * Replaces `message`'s text with `body`, and its cards with `body`'s, or none, telling everyone in the
    * room and sending the search index its log, and answers the message as it is now. Saved as it was, it
-   * stays as it was, its update time included, as Rails saves nothing then.
+   * stays as it was, its update time included, as Rails saves nothing then. An edit notifies nobody, and
+   * the message notifies only as widely as both its first text and the edited one do.
    */
   private async edit(store: MessageStore, message: Message, body: StoredBody, now: string): Promise<Message> {
     if (body.html === message.body && JSON.stringify(body.cards) === JSON.stringify(message.cards)) return message;
-    const { message: edited, seq } = await store.updateBody(message, body, now);
+    const { message: edited, seq, inThread } = await store.updateBody(message, { ...body, notifies: narrowed(message.notifies, body.specialMentions ?? []) }, now);
     this.broadcast({ type: "message.updated", message: edited, seq });
-    this.couriersFor(store.roomId).index.deliver();
+    const couriers = this.couriersFor(store.roomId);
+    couriers.index.deliver();
+    if (inThread) couriers.workspace.deliver();
     return edited;
+  }
+
+  /**
+   * Gives the card `message` the text and cards `body` once it's answered, as `edit` does, but without
+   * marking it edited: a call's card once it's answered or has waited too long, or what a click on a
+   * card comes to in its place.
+   */
+  private async answerCard(store: MessageStore, message: Message, body: StoredBody, now: string): Promise<void> {
+    if (body.html === message.body && JSON.stringify(body.cards) === JSON.stringify(message.cards)) return;
+    const { message: answered, seq, inThread } = await store.answerCard(message, body, now);
+    this.broadcast({ type: "message.updated", message: answered, seq });
+    const couriers = this.couriersFor(store.roomId);
+    couriers.index.deliver();
+    if (inThread) couriers.workspace.deliver();
   }
 
   /**
@@ -1309,9 +1846,11 @@ export class ChatRoom extends DurableObject<Env> {
    * after its message, and sending the search index its log. It isn't marked edited.
    */
   private async addPreview(store: MessageStore, message: Message, body: StoredBody, now: string): Promise<void> {
-    const { message: previewed, seq } = await store.addPreview(message, body, now);
+    const { message: previewed, seq, inThread } = await store.addPreview(message, { ...body, notifies: message.notifies }, now);
     this.broadcast({ type: "message.updated", message: previewed, seq });
-    this.couriersFor(store.roomId).index.deliver();
+    const couriers = this.couriersFor(store.roomId);
+    couriers.index.deliver();
+    if (inThread) couriers.workspace.deliver();
   }
 
   /**
@@ -1389,23 +1928,34 @@ export class ChatRoom extends DurableObject<Env> {
 
   /**
    * Deletes each message `ids` names, as `MessageStore.delete` does, telling everyone in the room, and
-   * the Workspace's list of the huddles that are over when a huddle's message is deleted, or its thread
-   * loses replies. The room's message of its huddle stays deleted when it's one of them, though the room
-   * has yet to hear that it was written (./huddles/message.ts).
+   * the Workspace's list of the hangs that are over when a hang's message is deleted, or its thread
+   * loses replies. The room's message of its hang stays deleted when it's one of them, though the room
+   * has yet to hear that it was written (./hangs/message.ts).
    */
   private async deleteEach(store: MessageStore, ids: string[]): Promise<void> {
     const deletion = await store.delete(ids);
     this.broadcastDeletion(deletion);
-    if (deletion.huddles) this.couriersFor(store.roomId).huddles.deliver();
-    await this.huddleMessage.deleted(deletion.deletedIds);
+    const couriers = this.couriersFor(store.roomId);
+    if (deletion.threads) couriers.workspace.deliver();
+    if (deletion.hangs) couriers.hangs.deliver();
+    await this.hangMessage.deleted(deletion.deletedIds);
   }
 
   /** Tells everyone in the room what deleting messages did: the deletions, then the messages it changed. */
   private broadcastDeletion({ deletedIds, changed, seq }: Deletion): void {
     // A deleted message's event no longer names it, nor does that of one kept for its thread's replies, so
     // their viewers are dropped here rather than when the event goes.
-    for (const messageId of deletedIds) this.seenBy.delete(messageId);
-    for (const { message } of changed) if (message.deleted) this.seenBy.delete(message.id);
+    for (const messageId of deletedIds) {
+      this.seenBy.delete(messageId);
+      this.threadSeenBy.delete(messageId);
+      this.threadReaders.delete(messageId);
+    }
+    for (const { message } of changed) {
+      if (message.deleted) {
+        this.seenBy.delete(message.id);
+        this.threadSeenBy.delete(message.id);
+      }
+    }
     deletedIds.forEach((messageId, index) => this.broadcast({ type: "message.deleted", messageId, seq: seq + index }));
     for (const { message, seq } of changed) this.broadcast({ type: "message.updated", message, seq });
   }
@@ -1456,18 +2006,26 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * A body a client sent as the room keeps it, naming the people it mentions as they are now, with what
-   * its writer wrote (`writtenText`), not yet checked for blocked words, or why the room can't keep it.
+   * A body a client sent as the room keeps it, naming the people it mentions as they are now, and the
+   * rooms as `mentionedRooms` names them, with what its writer wrote (`writtenText`), not yet checked for
+   * blocked words, or why the room can't keep it.
    */
   private async readBody(markup: string): Promise<{ body: PreparedBody; written: string } | string> {
     const ids = userIdsIn(markup);
-    const people = new Map<UserId, User>(ids.length === 0 ? [] : (await workspace(this.env).mentionedPeople(ids)).map((person) => [person.id, person]));
+    const roomIds = roomIdsIn(markup).filter(isRoomId);
+    const [mentioned, mentionedRooms] = await Promise.all([
+      ids.length === 0 ? [] : workspace(this.env).mentionedPeople(ids),
+      roomIds.length === 0 ? [] : workspace(this.env).mentionedRooms(roomIds),
+    ]);
+    const people = new Map<UserId, User>(mentioned.map((person) => [person.id, person]));
+    const rooms = new Map<RoomId, MentionRoom>(mentionedRooms.map((room) => [room.id, room]));
     const named = (sgid: string) => people.get(userIdFromSgid(sgid) ?? "");
-    const body = prepareBody(markup, named);
+    const roomNamed = (sgid: string) => rooms.get(sgid);
+    const body = prepareBody(markup, named, roomNamed);
     if (body === null) return UNREADABLE;
     if (body.blank) return EMPTY;
     if (isMessageTooLong(body.plainText)) return MESSAGE_TOO_LONG;
-    return { body, written: writtenText(body, named) };
+    return { body, written: writtenText(body, named, roomNamed, rooms.size > 0) };
   }
 
   /**
@@ -1539,6 +2097,10 @@ export class ChatRoom extends DurableObject<Env> {
     return (this.waitingCalls ??= new WaitingCalls(this.dbFor(), roomId));
   }
 
+  private scheduledFor(roomId: RoomId): ScheduledMessages {
+    return (this.scheduled ??= new ScheduledMessages(this.dbFor(), roomId));
+  }
+
   /**
    * Logs that `userId` has read the room, unless they have since its latest message, for the Workspace
    * to clear their mark, and sends it the log.
@@ -1551,26 +2113,50 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
+   * Logs that `userId` has read `threadId`, unless they have since its latest reply, for the Workspace
+   * to clear their thread unread mark, and sends it the log.
+   */
+  private async readThread(roomId: RoomId, userId: UserId, threadId: string): Promise<void> {
+    const readers = this.threadReaders.get(threadId);
+    if (readers?.has(userId)) return;
+    await this.logFor(roomId).readThread(userId, threadId, new Date().toISOString());
+    if (readers) {
+      readers.add(userId);
+    } else {
+      if (this.threadReaders.size >= 500) this.threadReaders.clear();
+      this.threadReaders.set(threadId, new Set([userId]));
+    }
+    this.couriersFor(roomId).workspace.deliver();
+  }
+
+  /** Clears `parentId` from `ws`'s attachment if it's the thread the socket currently has open. */
+  private closeThread(ws: WebSocket, parentId: string): void {
+    const { thread, ...attachment } = ws.deserializeAttachment() as Attachment;
+    if (thread === parentId) ws.serializeAttachment(attachment satisfies Attachment);
+  }
+
+  /**
    * What sends each of the room's logs. Each has a call of its own out at a time, and waits on its own
    * failures. The search index's is patient, since a search can find a message a moment late: its call
    * doesn't go with the Workspace's as a message is written, so the unread marks the Workspace sends
-   * everyone away don't wait behind its queries, as on D1 they would. The huddles' is too, as the list
-   * of the huddles that are over can be a moment late.
+   * everyone away don't wait behind its queries, as on D1 they would. The hangs' is too, as the list
+   * of the hangs that are over can be a moment late.
    */
   private couriersFor(roomId: RoomId): Couriers {
     return (this.couriers ??= {
       workspace: new Courier(() => this.sendEvents(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s log to the Workspace`),
       index: new Courier(() => this.sendMessages(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s messages to the search index`, true),
       files: new Courier(() => this.purgeFiles(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s deleted files to R2`, true),
-      huddles: new Courier(() => this.sendHuddles(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s huddles to the Workspace`, true),
+      hangs: new Courier(() => this.sendHangs(roomId), (time) => this.wakeAt(roomId, time), `room ${roomId}'s hangs to the Workspace`, true),
     });
   }
 
   /**
    * Sends the Workspace the oldest events it hasn't taken, as many as one call takes, with who is viewing
    * the room now, for it to mark the room unread for the members who aren't and read for those who've
-   * opened it, and forgets them once it has. Answers how many it sent. A reply sent only to its thread
-   * goes with who is viewing the thread, who see it, where those viewing the room only see it counted.
+   * opened it, and forgets them once it has. Answers how many it sent. Every reply also carries
+   * `threadViewerIds` (strictly who saw or is viewing its thread), kept apart from `viewerIds` so room
+   * viewers of an `alsoSend` reply never wipe earlier unseen thread-only replies.
    */
   private async sendEvents(roomId: RoomId): Promise<number> {
     const log = this.logFor(roomId);
@@ -1583,22 +2169,35 @@ export class ChatRoom extends DurableObject<Env> {
       if (!threads.has(parentId)) threads.set(parentId, viewersOf(this.ctx, now, parentId));
       return threads.get(parentId)!;
     };
-    // A message in the room goes with everyone who was viewing it as it came, as well as those viewing it now.
-    const seeing = (event: RoomEvent): RoomEvent => {
+    const events = logged.map((event): RoomEvent => {
+      if (event.message?.parentId !== undefined) {
+        const threadViewerIds = [...new Set([...(this.threadSeenBy.get(event.message.id) ?? []), ...viewingThread(event.message.parentId)])];
+        if (event.threadOnly) return { ...event, viewerIds: threadViewerIds, threadViewerIds };
+        const seen = this.seenBy.get(event.message.id);
+        return { ...event, viewerIds: [...new Set([...(seen ?? []), ...viewers, ...threadViewerIds])], threadViewerIds };
+      }
       const seen = event.message && this.seenBy.get(event.message.id);
       return seen ? { ...event, viewerIds: [...new Set([...seen, ...viewers])] } : event;
-    };
-    const events = logged.map((event) => (event.threadOnly && event.message?.parentId !== undefined ? { ...event, viewerIds: viewingThread(event.message.parentId) } : seeing(event)));
+    });
     const { pushes, webhooks, asks, blockedWords } = await workspace(this.env).applyRoomEvents(roomId, events, viewers);
     // Blocked words that have changed since the room heard of them are asked for again before the next check.
     if (this.blockedWords && this.blockedWords.version !== blockedWords) this.blockedWords = outdated(this.blockedWords);
     // The Workspace answers a message's pushes, webhooks and question for @ember once, so they're sent
-    // whatever happens next, and the log's next call doesn't wait on push services, bots or models.
+    // whatever happens next, and the log's next call doesn't wait on push services, bots or models. A
+    // message that the AI agent in the room's conversation only hears waits for the conversation to go quiet.
     if (pushes.length > 0) this.ctx.waitUntil(this.push(pushes));
     for (const webhook of webhooks) this.ctx.waitUntil(this.deliver(roomId, webhook));
-    for (const question of asks) this.ctx.waitUntil(this.answer(roomId, question));
+    const listening = this.listeningIn(roomId);
+    for (const question of asks) {
+      if (question.listening) listening.heard(question);
+      else this.ctx.waitUntil(listening.asked(question));
+    }
     await log.delivered(events.at(-1)!.seq);
-    for (const { message } of events) if (message) this.seenBy.delete(message.id);
+    for (const { message } of events) {
+      if (!message) continue;
+      this.seenBy.delete(message.id);
+      this.threadSeenBy.delete(message.id);
+    }
     return events.length;
   }
 
@@ -1619,7 +2218,7 @@ export class ChatRoom extends DurableObject<Env> {
         const webhook = await workspace(this.env).botWebhook(roomId, delivery.botId);
         if (!webhook) throw new WebhookError(NO_WEBHOOK);
         const keep = (file: ArrivingFile) => this.keepReplyFile(roomId, webhook.bot, file);
-        const { status, reply } = await postWebhook(webhook.url, webhookPayload(roomId, delivery, webhook, message), keep);
+        const { status, reply } = await postWebhook(webhook.url, await webhookPayload(this.env.SESSION_SECRET, roomId, delivery, webhook, message), keep);
         const refused = reply && (await this.postReply(roomId, webhook, reply, message.parentId));
         if (refused) throw new WebhookError(`its reply wasn't posted: ${refused}`);
         console.log(`${job} performed: ${status ?? "no answer in time"}`);
@@ -1628,6 +2227,14 @@ export class ChatRoom extends DurableObject<Env> {
       }
     });
     if (!ran) console.error(`${job} dropped: the room's webhook queue is full`);
+  }
+
+  /** The button `click` is on, on a message in the room or on the card of a call that waits, which only whoever asked sees, if it's still there. */
+  private async clickedButton(store: MessageStore, click: CardClick): Promise<ActingButton | undefined> {
+    const message = await this.findUndeleted(store, click.messageId);
+    if (message) return message.cards && actingButton(message.cards, clickedIn(click));
+    const waiting = await this.waitingCallsFor(store.roomId).find(click.messageId);
+    return waiting?.card && actingButton(waiting.card.cards, clickedIn(click));
   }
 
   /**
@@ -1669,17 +2276,18 @@ export class ChatRoom extends DurableObject<Env> {
    */
   private async reportClick(roomId: RoomId, user: User, click: CardClick): Promise<number | string> {
     const message = (await this.isDeleted()) ? null : await this.findUndeleted(this.storeFor(roomId), click.messageId);
-    const button = message?.cards && actingButton(message.cards, clickedIn(click));
-    if (!message || !button) throw new ClickError(BUTTON_GONE, "the button is gone");
+    if (!message) return this.answerAskersCard(roomId, user, click);
+    const button = message.cards && actingButton(message.cards, clickedIn(click));
+    if (!button) throw new ClickError(BUTTON_GONE, "the button is gone");
     const decision = callDecisionOf(button.action);
-    const decided = decision && (await this.decideCall(roomId, user, message, decision));
+    const decided = decision && (await this.decideCall(roomId, user, message.id, decision));
     if (decided) return decided;
     if (toolCallOf(button.action)) return this.callFromCard(roomId, user, click);
     const { name } = message.creator;
     const webhook = await workspace(this.env).clickWebhook(roomId, message.creator.id, user.id);
     if (!webhook) throw new ClickError(`${name} isn't taking clicks here`, `${NO_WEBHOOK}, or whoever clicked has left the room`);
     const keep = (file: ArrivingFile) => this.keepReplyFile(roomId, webhook.bot, file);
-    const { status, answer } = await postClick(webhook.url, clickPayload(roomId, webhook, webhook, message, button, Date.now()), keep);
+    const { status, answer } = await postClick(webhook.url, await clickPayload(this.env.SESSION_SECRET, roomId, webhook, webhook, message, button, Date.now()), keep);
     if (status === null) throw new ClickError(`${name} didn't answer in time`, "no answer in time");
     if (status < 200 || status > 299) throw new ClickError(`${name} couldn't take that click`, `its webhook answered ${status}`);
     const refused = answer && (await this.postClickAnswer(roomId, webhook, message, answer));
@@ -1752,7 +2360,7 @@ export class ChatRoom extends DurableObject<Env> {
       if (!replacing) return this.postBeside(store, access.bot, current, shown);
       const body = await this.prepareWithCards(shown.markup, shown.cards);
       if (typeof body === "string") return body;
-      await this.edit(store, current, body, new Date().toISOString());
+      await this.answerCard(store, current, body, new Date().toISOString());
       return null;
     });
   }
@@ -1786,7 +2394,7 @@ export class ChatRoom extends DurableObject<Env> {
       if (!posted) return this.deleteMessage(store, current).then(() => null);
       const body = await this.prepareWithCards(posted.markup, posted.cards);
       if (typeof body === "string") return body;
-      await this.edit(store, current, body, new Date().toISOString());
+      await this.answerCard(store, current, body, new Date().toISOString());
       return null;
     });
   }
@@ -1908,35 +2516,117 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
+   * What has @ember and the agents answer what people ask them in room `roomId`, and the AI agent in its
+   * conversation take its turns there, each once the conversation has gone quiet, with nobody typing
+   * (`Listening`).
+   */
+  private listeningIn(roomId: RoomId): Listening {
+    return (this.listening ??= new Listening(
+      (turn) => this.takeTurn(roomId, turn),
+      (question) => this.answer(roomId, question),
+      (since) => this.someoneTyping(since),
+    ));
+  }
+
+  /**
+   * Whether someone's typing in the room, or in one of its threads: whether a tab of theirs has said so
+   * since `since`, and not stopped since. A tab says so again as what's written changes, and stops only
+   * once it's blank, so a draft left unsent stops counting, as apps stop showing it.
+   */
+  private someoneTyping(since: number): boolean {
+    return this.roomSockets().some((socket) => (socket.deserializeAttachment() as Attachment).typing === true && (this.typedAt.get(socket) ?? -Infinity) >= since);
+  }
+
+  /**
+   * Takes `turn`, the AI agent in the room's conversation's, @ember or an agent, in its turn among the
+   * questions: reads the conversation up to the latest message it heard there that's left, as it is by
+   * then, and posts what its model says only when it has something to add, while it's still the agent in
+   * the conversation and nobody asked it something there meanwhile, as the answer says what it would.
+   * Unlike an answer, it isn't typing while its model reads, as it may say nothing, and says nothing of
+   * why its model didn't answer, which the room logs.
+   */
+  private async takeTurn(roomId: RoomId, turn: Turn): Promise<void> {
+    const latest = turn.heard.at(-1)!;
+    const job = `${answererOf(latest.botId)}'s turn in the conversation at message ${latest.messageId}`;
+    const ran = await this.answers.run(async () => {
+      try {
+        if (turn.outrun) throw new AnswerError(OUTRUN);
+        const left = (await this.isDeleted()) ? null : await this.latestLeft(this.storeFor(roomId), turn.heard);
+        if (!left) throw new AnswerError("the messages are gone");
+        const { ask, message } = left;
+        const access = await workspace(this.env).answererIn(roomId, ask.botId, ask.author.id, true);
+        if (!access) throw new AnswerError(LISTENER_GONE);
+        const said = await this.saidInTurn(roomId, access, ask, message, turn.heard[0]!.messageId);
+        if (said === null) return console.log(`${job} had nothing to add`);
+        const refused = await this.postAnswer(roomId, access.bot, said, message, access.addresses, turn);
+        if (refused) throw new AnswerError(`it wasn't posted: ${refused}`);
+        console.log(`${job} posted`);
+      } catch (error) {
+        console.error(`${job} failed:`, error instanceof AnswerError ? error.message : error);
+      }
+    });
+    if (!ran) console.error(`${job} dropped: the room's queue of questions for @ember and the agents is full`);
+  }
+
+  /** The latest of the messages `heard` that's left, as it is now, with how it was heard, or null once they're all deleted. */
+  private async latestLeft(store: MessageStore, heard: readonly AssistantAsk[]): Promise<{ ask: AssistantAsk; message: Message } | null> {
+    for (const ask of heard.toReversed()) {
+      const message = await this.findUndeleted(store, ask.messageId);
+      if (message) return { ask, message };
+    }
+    return null;
+  }
+
+  /**
+   * What the AI agent in the room's conversation, as `access` finds it, says in its turn there, `ask`'s,
+   * reading the conversation up to `message`, the latest it heard, from `firstId`, the first
+   * (`turnsConversationOf`): as `saidTo` answers a question, but with no tools of the room's or the apps',
+   * as nobody asked it to do anything, or null when it has nothing to add (`isQuiet`).
+   */
+  private async saidInTurn(roomId: RoomId, access: AssistantAccess, { author, roomName }: AssistantAsk, message: Message, firstId: string): Promise<Said | null> {
+    const { bot, gateway, instructions, promptTemplate, community, levels, webTools, webSearchOn } = access;
+    if (!gateway) throw new AnswerError("Ember AI's API token no longer opens");
+    const conversation = await this.turnsConversationOf(this.storeFor(roomId), message, firstId);
+    const where = { community, roomName, inThread: message.parentId !== undefined, listening: true as const };
+    const asked = loggedIn({ ...questionFor({ ...bot, instructions, promptTemplate }, conversation, author, where, levels, new Date(), webTools, webSearchOn), tools: [] }, access);
+    const [answered, people] = await Promise.all([askWaiting(this.env, gateway, asked, waitFor(asked)), this.peopleWhoWrote(allOf(conversation))]);
+    if ("asks" in answered) throw new AnswerError(`its model called ${answered.asks.name}, which it wasn't given`);
+    if ("refusal" in answered) throw new AnswerError(`its model ${gateway.model} didn't answer: ${answered.refusal}`);
+    return isQuiet(answered.text) ? null : saidOf(answered, writtenBy(people, conversation, where.inThread));
+  }
+
+  /**
    * What the bot `access` finds, @ember or an agent, says to `message`, `question`'s message, with what
    * it reads of the conversation, as its instructions say, using the web as Search the web lets it, and
-   * searching the room for what was written before that, and the connected apps' tools picked for it,
-   * where its model takes Ember's tools: its answer in Markdown, at its levels, @ember's the asker's,
-   * with the model they picked, if they did (`outcomeOf`), or the call of an app's tool it waits at.
+   * searching and reading the room past that, and the connected apps' tools picked for it, where its
+   * model takes Ember's tools: its answer in Markdown, at its levels, @ember's the asker's, with the model
+   * they picked, if they did (`outcomeOf`), or the call of an app's tool it waits at.
    */
   private async saidTo(roomId: RoomId, access: AssistantAccess, { author, roomName }: AssistantAsk, message: Message): Promise<Outcome> {
     const { bot, gateway, instructions, promptTemplate, community, levels, webTools, webSearchOn } = access;
     if (!gateway) return { text: NOTES["unopened token"] };
     const [conversation, takesTools] = await Promise.all([this.conversationOf(this.storeFor(roomId), message), takesEmbersTools(this.env, gateway.model)]);
     const where = { community, roomName, inThread: message.parentId !== undefined };
-    const read = readable(conversation, where.inThread).map(({ id }) => id);
+    const read = allOf(readable(conversation, where.inThread));
     const given = takesTools ? givenTools(access.appTools) : [];
     const askedBy = { roomId, askerId: author.id };
     const appTools = given.map((tool) =>
       this.sayingWhile(bot, message, usingApp(tool), appTool(this.env, bot.id, tool, askedBy, { described: tool, allows: this.allowsCallsOf(roomId, access, message, tool), cards: this.showsCardsOf(roomId, bot, message, tool) })),
     );
-    const tools = takesTools ? [this.sayingWhile(bot, message, SEARCHING_ROOM, roomSearch(this.env, roomId, read)), ...appTools] : [];
+    const roomRead = nothingRead();
+    const tools = takesTools ? [...this.roomToolsFor(roomId, bot, message, author.id, read, roomRead), ...appTools, ...setAsideTools(access, given)] : [];
     const asked = loggedIn({ ...questionFor({ ...bot, instructions, promptTemplate }, conversation, author, where, levels, new Date(), webTools, webSearchOn), tools }, access);
-    const [answered, people] = await Promise.all([askWaiting(this.env, gateway, asked, waitFor(asked)), this.peopleWhoWrote(conversation)]);
-    return this.outcomeOf(access, message, answered, writtenBy(people, conversation, where.inThread), given.map(givenAs));
+    const [answered, people] = await Promise.all([askWaiting(this.env, gateway, asked, waitFor(asked)), this.peopleWhoWrote(allOf(conversation))]);
+    return this.outcomeOf(access, message, answered, writtenBy(people, conversation, where.inThread), given.map(givenAs), roomRead);
   }
 
   /**
    * What the bot `access` finds says to `message` once the call its answer waited at, `call`, is
    * `allowed` or isn't: as `saidTo` answers, going on from where its model stopped, with the room's
-   * search and the apps' tools the model was given then, each called only while it's still picked for
-   * the bot, and without asking first where its calls of it are always allowed by now. A model changed
-   * since can't go on from another's answer, which the bot says.
+   * tools, reading what was left for them to read, and the apps' tools the model was given then, each
+   * called only while it's still picked for the bot, and without asking first where its calls of it are
+   * always allowed by now. One set aside meanwhile asks nobody, but tells the model who can give it back
+   * (`setAsideTools`). A model changed since can't go on from another's answer, which the bot says.
    */
   private async wentOn(roomId: RoomId, access: AssistantAccess, message: Message, call: WaitingCall, allowed: boolean): Promise<Outcome> {
     const { bot, gateway } = access;
@@ -1944,15 +2634,20 @@ export class ChatRoom extends DurableObject<Env> {
     if (gateway.model !== call.paused.model || gateway.format !== call.paused.format) return { text: MODEL_CHANGED };
     const conversation = await this.conversationOf(this.storeFor(roomId), message);
     const inThread = message.parentId !== undefined;
-    const read = readable(conversation, inThread).map(({ id }) => id);
+    const read = allOf(readable(conversation, inThread));
     const asked = { roomId, askerId: call.asker.id };
-    const appTools = call.tools.map((tool) =>
-      this.sayingWhile(bot, message, usingApp(tool), appTool(this.env, bot.id, tool, asked, { allows: this.allowsCallsOf(roomId, access, message, tool), cards: this.showsCardsOf(roomId, bot, message, tool) })),
-    );
-    const tools = [this.sayingWhile(bot, message, SEARCHING_ROOM, roomSearch(this.env, roomId, read)), ...appTools];
+    const setAside = setAsideTools(access, call.tools);
+    const appTools = call.tools
+      .filter(({ as }) => !setAside.some(({ name }) => name === as))
+      .map((tool) =>
+        this.sayingWhile(bot, message, usingApp(tool), appTool(this.env, bot.id, tool, asked, { allows: this.allowsCallsOf(roomId, access, message, tool), cards: this.showsCardsOf(roomId, bot, message, tool) })),
+      );
+    // A call that began to wait before the room's tools shared what they read has all of it left.
+    const roomRead = call.read ?? nothingRead();
+    const tools = [...this.roomToolsFor(roomId, bot, message, call.asker.id, read, roomRead), ...appTools, ...setAside];
     const paused = { ...call.paused, question: loggedIn(call.paused.question, access) };
-    const [answered, people] = await Promise.all([goOn(this.env, gateway, tools, paused, allowed, waitFor(paused.question)), this.peopleWhoWrote(conversation)]);
-    return this.outcomeOf(access, message, answered, writtenBy(people, conversation, inThread), call.tools);
+    const [answered, people] = await Promise.all([goOn(this.env, gateway, tools, paused, allowed, waitFor(paused.question)), this.peopleWhoWrote(allOf(conversation))]);
+    return this.outcomeOf(access, message, answered, writtenBy(people, conversation, inThread), call.tools, roomRead);
   }
 
   /**
@@ -1977,6 +2672,26 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
+   * The tools that search and read room `roomId` for `bot`, @ember or an agent, as it answers `message`,
+   * which `askerId` asked, as they'd read it, past `given`, what it was given with it, reading as much as
+   * `read` has left, each of whose calls the room's typing line says, after the bot's name, while it runs.
+   */
+  private roomToolsFor(roomId: RoomId, bot: User, message: Message, askerId: UserId, given: readonly Message[], read: RoomRead): EmberTool[] {
+    const reading = { env: this.env, roomId, askerId, question: message, given, reader: this.readerOf(roomId), read };
+    return roomTools(reading).map(({ tool, doing }) => this.sayingWhile(bot, message, doing, tool));
+  }
+
+  /** What reads room `roomId` for the tools of @ember and the agents, a page at a time, as it reads itself for bots and AI apps. */
+  private readerOf(roomId: RoomId): RoomReader {
+    const reading = <T>(read: (store: MessageStore) => Promise<T>) => this.serially(() => read(this.storeFor(roomId)));
+    return {
+      page: (cursor) => this.outsidePage(roomId, cursor),
+      find: (id) => reading((store) => store.find(id)),
+      replies: (parentId, before) => reading((store) => (before === undefined ? store.thread(parentId, HISTORY_PAGE_SIZE) : store.repliesBefore(parentId, before, HISTORY_PAGE_SIZE))),
+    };
+  }
+
+  /**
    * `tool`, whose every call has the room's typing line say, after the name of `bot`, who's typing as it
    * answers `message`, that it's `doing` it, while it runs.
    */
@@ -1997,15 +2712,13 @@ export class ChatRoom extends DurableObject<Env> {
    * What `answered`, which the model of the bot `access` finds came to for `message`, has it say: its
    * answer, ending with an ellipsis when the model was cut short, the pages it came from, and what
    * people wrote in what it read, `written`, or the note it posts when its model doesn't answer, saying
-   * why, which the room logs, or the call it waits at, with the apps' tools it was `given`.
+   * why, which the room logs, or the call it waits at, with the apps' tools it was `given` and what
+   * what its calls have `read` of the room.
    */
-  private outcomeOf(access: AssistantAccess, message: Message, answered: Answered | GatewayRefusal | Asking, written: string[], given: GivenTool[]): Outcome {
+  private outcomeOf(access: AssistantAccess, message: Message, answered: Answered | GatewayRefusal | Asking, written: string[], given: GivenTool[], read: RoomRead): Outcome {
     const { bot, gateway, picked } = access;
-    if ("asks" in answered) return { asking: answered, given };
-    if (!("refusal" in answered)) {
-      const text = answered.cut ? `${answered.text}\n\n…` : answered.text;
-      return { text, ...(answered.sources && { sources: answered.sources }), written };
-    }
+    if ("asks" in answered) return { asking: answered, given, read };
+    if (!("refusal" in answered)) return saidOf(answered, written);
     console.error(`${answererOf(bot.id)}'s model ${gateway?.model} didn't answer message ${message.id}: ${answered.refusal}`);
     const agent = bot.id !== ASSISTANT_ID;
     return { text: (picked && PICKED_MODEL_NOTES[answered.reason]) || (agent && AGENT_NOTES[answered.reason]) || NOTES[answered.reason] };
@@ -2021,30 +2734,84 @@ export class ChatRoom extends DurableObject<Env> {
     const { asks, paused } = outcome.asking;
     const tool = outcome.given.find(({ as }) => as === asks.name);
     if (!tool) return `${asks.name} asks first, and is no app's tool`;
-    const call: WaitingCall = { questionId: message.id, botId: access.bot.id, asker, tool, input: asks.input, tools: outcome.given, paused, askedAt: Date.now() };
+    const call: WaitingCall = { questionId: message.id, botId: access.bot.id, asker, tool, input: asks.input, tools: outcome.given, paused, read: outcome.read, askedAt: Date.now() };
     return fits(call) ? this.askFirst(roomId, access.bot, message, call) : this.postAnswer(roomId, access.bot, { text: tooMuchToWait(tool.appName) }, message, access.addresses);
   }
 
   /**
-   * Posts the card that asks whether `call`, which `bot`'s answer to `message` waits at, may run, as its
-   * reply, where `postAnswer` would post the answer and while it would, and keeps the call for the click
-   * that answers it (`decideCall`). Answers why the room keeps nothing of it, if it doesn't.
+   * Shows whoever asked alone the card that asks whether `call`, which `bot`'s answer to `message` waits
+   * at, may run, as a message only they see, as a Slack app's ephemeral message is, and keeps the call, with
+   * the card, for the click that answers it (`decideCall`). Answers why the room keeps nothing of it, if it
+   * doesn't.
    */
   private async askFirst(roomId: RoomId, bot: User, message: Message, call: WaitingCall): Promise<string | null> {
-    const card = () => slackMessage(callCard(bot.name, call.asker.name, call.tool, call.input), true);
-    const refused = await this.postCallCard(roomId, bot, message, card, (posted) => this.waitingCallsFor(roomId).keep(posted.id, call));
+    const card = ({ bot }: AssistantAccess) => slackMessage(callCard(bot.name, call.tool, call.input), true);
+    const refused = await this.showAsker(roomId, bot, message, call.asker, card, (shown) => this.waitingCallsFor(roomId).keep(shown.id, { ...call, card: shown }));
     // The alarm forgets it once it has waited too long (`forgetLateCalls`).
     if (refused === null) await this.wakeAt(roomId, call.askedAt + CALL_WAITS_MS + 1);
     return refused;
   }
 
   /**
-   * Posts a call's card, or the card one was answered with, as `bot`'s reply to `message`, where
-   * `postAnswer` would post the answer and while it would: what `cardFor` gives for `bot` as the
-   * Workspace finds it then, or why there's none to post. It then does `kept` with the message it is,
-   * in the same turn. Answers why the room keeps nothing of it, if it doesn't.
+   * Shows `asker` alone, as a message only they see, the card `cardFor` gives for `bot` as the Workspace finds
+   * it then, where `postAnswer` would post its answer to `message` and while it would, on each socket they
+   * have in the room. It first does `kept` with the message it is, in the same turn. Answers why there's
+   * none to show, if there isn't.
    */
-  private async postCallCard(roomId: RoomId, bot: User, message: Message, cardFor: (access: AssistantAccess) => SlackMessage | string, kept?: (posted: Message) => Promise<void>): Promise<string | null> {
+  private async showAsker(
+    roomId: RoomId,
+    bot: User,
+    message: Message,
+    asker: User,
+    cardFor: (access: AssistantAccess) => SlackMessage | string,
+    kept: (shown: EphemeralMessage) => Promise<void>,
+  ): Promise<string | null> {
+    const access = await workspace(this.env).answererIn(roomId, bot.id, asker.id);
+    const card = access && cardFor(access);
+    if (typeof card === "string") return card;
+    return this.serially(async () => {
+      if (await this.isDeleted()) return "the room is gone";
+      if (!access || !card || (await this.revocationsFor(roomId).refuse([access.bot.id], access.authorizedAt))) return answererGone(bot.id);
+      const store = this.storeFor(roomId);
+      if (!(await this.findUndeleted(store, message.id))) return "the message is gone";
+      if (message.parentId !== undefined && (await this.inThread(store, message.parentId, false)) === null) return THREAD_GONE;
+      const body = await this.prepareWithCards(card.markup, card.cards);
+      if (typeof body === "string") return body;
+      const shown: EphemeralMessage = {
+        id: crypto.randomUUID(),
+        roomId,
+        creator: access.bot,
+        body: body.html,
+        plainText: body.plainText,
+        cards: body.cards ?? [],
+        createdAt: new Date().toISOString(),
+        ...(message.parentId !== undefined && { parentId: message.parentId }),
+      };
+      await kept(shown);
+      this.showOnly(asker.id, shown);
+      return null;
+    });
+  }
+
+  /** Sends `message`, which only `userId` sees, to each socket they have in the room. */
+  private showOnly(userId: UserId, message: EphemeralMessage): void {
+    const data = JSON.stringify({ type: "message.ephemeral", message } satisfies ServerFrame);
+    // A tab too old to know of it has been told to reload.
+    for (const socket of this.roomSockets(userId).filter((socket) => !isOutdated(socket))) {
+      try {
+        socket.send(data);
+      } catch {
+        // As in `broadcast`.
+      }
+    }
+  }
+
+  /**
+   * Posts the card a call was answered with as `bot`'s reply to `message`, where `postAnswer` would post the
+   * answer and while it would: what `cardFor` gives for `bot` as the Workspace finds it then, or why there's
+   * none to post. Answers why the room keeps nothing of it, if it doesn't.
+   */
+  private async postCallCard(roomId: RoomId, bot: User, message: Message, cardFor: (access: AssistantAccess) => SlackMessage | string): Promise<string | null> {
     const access = await workspace(this.env).answererIn(roomId, bot.id, message.creator.id);
     const card = access && cardFor(access);
     if (typeof card === "string") return card;
@@ -2057,8 +2824,7 @@ export class ChatRoom extends DurableObject<Env> {
       if (inThread === null) return THREAD_GONE;
       const body = await this.prepareWithCards(card.markup, card.cards);
       if (typeof body === "string") return body;
-      const posted = await this.create(store, access.bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
-      await kept?.(posted);
+      await this.create(store, access.bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
       return null;
     });
   }
@@ -2083,33 +2849,61 @@ export class ChatRoom extends DurableObject<Env> {
    * decided, or null when no call waits on that message, and throws why the click came to nothing: with
    * no turn left for the answer to go on in, the call waits on, to be answered again.
    */
-  private async decideCall(roomId: RoomId, user: User, message: Message, decision: "allow" | "deny"): Promise<string | null> {
+  private async decideCall(roomId: RoomId, user: User, cardId: string, decision: "allow" | "deny"): Promise<string | null> {
     const calls = this.waitingCallsFor(roomId);
-    const waiting = await calls.find(message.id);
+    const waiting = await calls.find(cardId);
     if (!waiting) return null;
+    // Only whoever asked sees a card that's theirs alone. Anyone in the room saw one that was a message in it, which an administrator could answer too.
     const decider = await workspace(this.env).callDecider(roomId, user.id);
-    if (!decider || (!decider.administrator && user.id !== waiting.asker.id)) throw new ClickError(`Only ${waiting.asker.name} or an administrator can answer that`, "whoever clicked may not answer it");
-    const call = await this.serially(() => calls.take(message.id));
+    const mayAnswer = decider !== null && (user.id === waiting.asker.id || (waiting.card === undefined && decider.administrator));
+    if (!mayAnswer) throw new ClickError(waiting.card ? `Only ${waiting.asker.name} can answer that` : `Only ${waiting.asker.name} or an administrator can answer that`, "whoever clicked may not answer it");
+    const call = await this.serially(() => calls.take(cardId));
     if (!call) throw new ClickError(CALL_ANSWERED, "the call was answered meanwhile");
     if (Date.now() - call.askedAt > CALL_WAITS_MS) {
-      await this.showDecided(roomId, message.id, call, CALL_OUTCOMES.late());
+      await this.showDecided(roomId, cardId, call, CALL_OUTCOMES.late());
       throw new ClickError(CALL_LATE, "the call waited too long");
     }
     if (this.answers.full) {
       // Kept to be answered again, as an answer nobody goes on with would be lost with its call allowed.
-      await this.serially(() => calls.keep(message.id, call));
+      await this.serially(() => calls.keep(cardId, call));
       throw new ClickError(ROOM_BUSY, "the room's queue of questions for @ember and the agents is full");
     }
     // The answer takes its turn before anything else can take the queue's last place.
     const going = this.goOnFrom(roomId, call, decision === "allow");
-    const shown = await this.showDecided(roomId, message.id, call, CALL_OUTCOMES[decision](decider.member.name));
+    const shown = await this.showDecided(roomId, cardId, call, CALL_OUTCOMES[decision](call.card ? "you" : decider.member.name));
     this.ctx.waitUntil(going);
     return `${decision}${shown === null ? "" : `, though its card wasn't changed: ${shown}`}`;
   }
 
-  /** Has the card `messageId`, which asked whether `call` may run, say `outcome` in place of its buttons. Answers why it's left as it was, if it is. */
-  private showDecided(roomId: RoomId, messageId: string, call: WaitingCall, outcome: string): Promise<string | null> {
-    return this.changeCallCard(roomId, messageId, (botName) => callCard(botName, call.asker.name, call.tool, call.input, outcome));
+  /**
+   * Answers `user`'s click on the card `click` names that only they see, a call's that waits on them, as
+   * `decideCall` does, or throws why it came to nothing: the call has been answered, or forgotten.
+   */
+  private async answerAskersCard(roomId: RoomId, user: User, click: CardClick): Promise<string> {
+    const waiting = (await this.isDeleted()) ? null : await this.waitingCallsFor(roomId).find(click.messageId);
+    const button = waiting?.card && actingButton(waiting.card.cards, clickedIn(click));
+    const decision = button ? callDecisionOf(button.action) : undefined;
+    const decided = decision && (await this.decideCall(roomId, user, click.messageId, decision));
+    if (!decided) throw new ClickError(BUTTON_GONE, "the button is gone");
+    return decided;
+  }
+
+  /**
+   * Has the card `cardId`, which asked whether `call` may run, say `outcome` in place of its buttons: on the
+   * sockets of whoever asked, for a card only they see, or else in the room. Answers why it's left as it was,
+   * if it is.
+   */
+  private showDecided(roomId: RoomId, cardId: string, call: WaitingCall, outcome: string): Promise<string | null> {
+    const { card } = call;
+    if (!card) return this.changeCallCard(roomId, cardId, (botName) => callCard(botName, call.tool, call.input, outcome));
+    return this.serially(async () => {
+      const decided = slackMessage(callCard(card.creator.name, call.tool, call.input, outcome));
+      if (typeof decided === "string") return decided;
+      const body = await this.prepareWithCards(decided.markup, decided.cards);
+      if (typeof body === "string") return body;
+      this.showOnly(call.asker.id, { ...card, body: body.html, plainText: body.plainText, cards: body.cards ?? [] });
+      return null;
+    });
   }
 
   /** Has the message `messageId`, a call's card, be the card `cardFor` gives for the bot that posted it, by its name now. Answers why it's left as it was, if it is. */
@@ -2122,7 +2916,7 @@ export class ChatRoom extends DurableObject<Env> {
       if (typeof card === "string") return card;
       const body = await this.prepareWithCards(card.markup, card.cards);
       if (typeof body === "string") return body;
-      await this.edit(store, current, body, new Date().toISOString());
+      await this.answerCard(store, current, body, new Date().toISOString());
       return null;
     });
   }
@@ -2168,12 +2962,32 @@ export class ChatRoom extends DurableObject<Env> {
 
   /**
    * The conversation @ember reads to answer `message`, oldest first, ending with it: the thread it's in,
-   * its first message and latest replies, or else the room's latest messages.
+   * its first message and latest replies, after the room's messages before it, or else the room's latest
+   * messages.
    */
-  private async conversationOf(store: MessageStore, message: Message): Promise<Message[]> {
-    if (message.parentId === undefined) return [...(await store.page(ROOM_MESSAGES_READ - 1, message.id)).messages, message];
-    const [parent, replies] = await Promise.all([store.find(message.parentId), store.repliesBefore(message.parentId, message.id, THREAD_REPLIES_READ - 1)]);
-    return [...(parent ? [parent] : []), ...replies.messages, message];
+  private async conversationOf(store: MessageStore, message: Message): Promise<Conversation<Message>> {
+    if (message.parentId === undefined) return { messages: [...(await store.page(ROOM_MESSAGES_READ - 1, message.id)).messages, message] };
+    const [parent, replies, before] = await Promise.all([
+      store.find(message.parentId),
+      store.repliesBefore(message.parentId, message.id, THREAD_REPLIES_READ - 1),
+      store.page(ROOM_MESSAGES_READ_BEFORE_THREAD, message.parentId),
+    ]);
+    return { messages: [...(parent ? [parent] : []), ...replies.messages, message], before: before.messages };
+  }
+
+  /**
+   * The conversation a turn reads up to `message`: as a question's (`conversationOf`), but in the room's
+   * timeline back to `firstId`, the first message the turn heard, where that's further back than a
+   * question reads, up to `TURN_MESSAGES_READ`, so that it reads a busy room's burst whole. A thread's
+   * replies are read as far back as that already.
+   */
+  private async turnsConversationOf(store: MessageStore, message: Message, firstId: string): Promise<Conversation<Message>> {
+    if (message.parentId !== undefined) return this.conversationOf(store, message);
+    const { messages } = await store.page(TURN_MESSAGES_READ - 1, message.id);
+    // The page is in the order of the messages' ids, which is the order they were written in.
+    const first = messages.findIndex(({ id }) => id >= firstId);
+    const read = Math.max(ROOM_MESSAGES_READ - 1, first === -1 ? 0 : messages.length - first);
+    return { messages: [...messages.slice(-read), message] };
   }
 
   /**
@@ -2186,15 +3000,17 @@ export class ChatRoom extends DurableObject<Env> {
    * message does, but goes to no bot, @ember and the agents among them. It's posted only while Ember AI
    * is on and the bot in the room, and `message` still there, so that turning Ember AI off, deleting the
    * agent, taking the bot out of the room or deleting the question while the model answers posts
-   * nothing. Answers why the room keeps nothing of it, if it doesn't.
+   * nothing. What it says in its `turn` in the room's conversation is posted only while it's still the
+   * agent there, too, and nobody asked it something there meanwhile (`Turn.outrun`). Answers why the
+   * room keeps nothing of it, if it doesn't.
    */
-  private async postAnswer(roomId: RoomId, bot: User, said: Said, message: Message, addresses: readonly string[]): Promise<string | null> {
+  private async postAnswer(roomId: RoomId, bot: User, said: Said, message: Message, addresses: readonly string[], turn?: Turn): Promise<string | null> {
     const answer = answerOf(said.text, said.sources, said.written, addresses, bot.name);
     const preview = answer.firstLink === null ? null : await this.previewOf(answer.firstLink);
-    const access = await workspace(this.env).answererIn(roomId, bot.id, message.creator.id);
+    const access = await workspace(this.env).answererIn(roomId, bot.id, message.creator.id, turn !== undefined);
     return this.serially(async () => {
       if (await this.isDeleted()) return "the room is gone";
-      if (!access || (await this.revocationsFor(roomId).refuse([access.bot.id], access.authorizedAt))) return answererGone(bot.id);
+      if (!access || (await this.revocationsFor(roomId).refuse([access.bot.id], access.authorizedAt))) return turn ? LISTENER_GONE : answererGone(bot.id);
       const store = this.storeFor(roomId);
       if (!(await this.findUndeleted(store, message.id))) return "the message is gone";
       const inThread = message.parentId === undefined ? undefined : await this.inThread(store, message.parentId, false);
@@ -2203,6 +3019,9 @@ export class ChatRoom extends DurableObject<Env> {
       // An answer with a blocked word isn't posted: the answerer says why it can't answer instead.
       const body = answered === BLOCKED_WORDS_REFUSED ? blockedAnswerBody() : answered;
       if (typeof body === "string") return body;
+      // Looked at last, as someone can ask it something there while the body's readied: the Workspace says
+      // so outside the room's queue.
+      if (turn?.outrun) return OUTRUN;
       await this.create(store, access.bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
       return null;
     });
@@ -2276,15 +3095,30 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Sends new messages' pushes, or those of an invitation into the huddle, as the Workspace still allows
-   * each when its turn comes, and has it forget the subscriptions they found gone.
+   * Sends new messages' pushes, or those of an invitation into the hang, as the Workspace still allows
+   * each when its turn comes, and has it forget the subscriptions they found gone: the first
+   * `PUSHES_PER_INVOCATION` itself, and the rest through the Workspace, as many a call, so that a message
+   * that notifies a big room reaches everyone in it.
    */
   private async push(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
+    const [own = [], ...handed] = pushesInChunks(pushes, PUSHES_PER_INVOCATION);
+    await Promise.all([this.sendOwnPushes(own), eachAtMost(handed, PUSH_CALLS_AT_ONCE, (chunk) => this.handPushes(chunk))]);
+  }
+
+  /** Sends `pushes` from the room, as `push` does those it sends itself. */
+  private async sendOwnPushes(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
     const gone = await sendPushes(this.env, pushes, (id) => workspace(this.env).pushable(id));
     if (gone.length === 0) return;
     await workspace(this.env)
       .forgetPushSubscriptions(gone)
       .catch((error: unknown) => console.error(`Error in WebPush::Pool.invalid_subscription_handler: ${error}`));
+  }
+
+  /** Has the Workspace send `pushes`, which the room has no requests left for, logging why when it can't. */
+  private async handPushes(pushes: Array<MessagePush | InvitationPush>): Promise<void> {
+    await workspace(this.env)
+      .sendRoomPushes(pushes)
+      .catch((error: unknown) => console.error("Could not have the Workspace send a room's pushes", error));
   }
 
   /**
@@ -2307,17 +3141,17 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * Sends the Workspace the huddles' messages changed longest ago that its list of the huddles that are
+   * Sends the Workspace the hangs' messages changed longest ago that its list of the hangs that are
    * over hasn't taken, as many as one call takes, each once, as it is now, and forgets them once it has.
    * Answers how many it read.
    */
-  private async sendHuddles(roomId: RoomId): Promise<number> {
+  private async sendHangs(roomId: RoomId): Promise<number> {
     const log = this.logFor(roomId);
-    const logged = await log.changedHuddles(ENTRIES_PER_CALL);
+    const logged = await log.changedHangs(ENTRIES_PER_CALL);
     if (logged.length === 0) return 0;
     const changes = new Map(logged.map(({ change }) => [change.messageId, change]));
     await workspace(this.env).applyHuddleChanges(roomId, [...changes.values()]);
-    await log.huddlesListed(logged.at(-1)!.seq);
+    await log.hangsListed(logged.at(-1)!.seq);
     return logged.length;
   }
 
@@ -2352,60 +3186,63 @@ export class ChatRoom extends DurableObject<Env> {
    * with deleting it, so the deletion's alarm can't be overtaken.
    */
   private wakeAt(roomId: RoomId, time: number): Promise<boolean> {
-    return this.serially(async () => {
-      if (await this.isDeleted()) return false;
-      await this.ctx.storage.put(UNDELIVERED_ROOM, roomId);
-      const due = await this.ctx.storage.get<number>(LOGS_DUE);
-      if (due === undefined || due > time) await this.ctx.storage.put(LOGS_DUE, time);
-      const alarm = await this.ctx.storage.getAlarm();
-      if (alarm === null || alarm > time) await this.ctx.storage.setAlarm(time);
-      return true;
-    });
+    return this.serially(() => this.wakeInTurnAt(roomId, time));
+  }
+
+  /** `wakeAt`, from the turn the room is taking. */
+  private async wakeInTurnAt(roomId: RoomId, time: number): Promise<boolean> {
+    if (await this.isDeleted()) return false;
+    await this.ctx.storage.put(UNDELIVERED_ROOM, roomId);
+    const due = await this.ctx.storage.get<number>(LOGS_DUE);
+    if (due === undefined || due > time) await this.ctx.storage.put(LOGS_DUE, time);
+    const alarm = await this.ctx.storage.getAlarm();
+    if (alarm === null || alarm > time) await this.ctx.storage.setAlarm(time);
+    return true;
   }
 
   /**
-   * Sets the alarm to check the room's huddle by `time`, unless it's set for sooner. A deleted room's
-   * alarm is left as it is, as `wakeAt` leaves it, unless the SFU has tracks of its huddle to close
+   * Sets the alarm to check the room's hang by `time`, unless it's set for sooner. A deleted room's
+   * alarm is left as it is, as `wakeAt` leaves it, unless the SFU has tracks of its hang to close
    * still: the alarm then comes sooner, to ask it again, and when it was to erase the room is kept.
    * Like `wakeAt`, this runs one event at a time with deleting the room.
    */
-  private async checkHuddleBy(time: number): Promise<void> {
+  private async checkHangBy(time: number): Promise<void> {
     const alarm = await this.ctx.storage.getAlarm();
     if (alarm !== null && alarm <= time) return;
     if (await this.isDeleted()) {
-      if (!(await this.huddle.hasUnclosed())) return;
+      if (!(await this.hang.hasUnclosed())) return;
       if (alarm !== null && (await this.ctx.storage.get(ERASE_DUE)) === undefined) await this.ctx.storage.put(ERASE_DUE, alarm);
     }
     await this.ctx.storage.setAlarm(time);
   }
 
   /**
-   * Brings the room's message of its huddle in step with `huddle`, the huddle as it is, or null with
+   * Brings the room's message of its hang in step with `hang`, the hang as it is, or null with
    * nobody in one, telling everyone in the room of what that writes, and sending the search index its
-   * log and the Workspace the huddles': the message as a huddle starts, and what it says once the
-   * huddle is over. The huddle has this done whenever who's in it changes, with the huddle as that left
+   * log and the Workspace the hangs': the message as a hang starts, and what it says once the
+   * hang is over. The hang has this done whenever who's in it changes, with the hang as that left
    * it, since someone can have left again by the time the room gets to it, and the alarm with each
-   * check of the huddle. The message of a huddle that nobody joined is deleted instead, once the huddle
+   * check of the hang. The message of a hang that nobody joined is deleted instead, once the hang
    * is over, as the room deletes any. Answers whether it could: the alarm comes back when not. A room
-   * deleted by then has forgotten the message of its last huddle, and gets no other.
+   * deleted by then has forgotten the message of its last hang, and gets no other.
    */
-  private async keepHuddleMessage(huddle: HuddleNow | null): Promise<boolean> {
+  private async keepHangMessage(hang: HangNow | null): Promise<boolean> {
     try {
       if (await this.isDeleted()) return true;
-      const roomId = huddle?.roomId ?? (await this.huddleMessage.roomId());
-      // No huddle here has had a message.
+      const roomId = hang?.roomId ?? (await this.hangMessage.roomId());
+      // No hang here has had a message.
       if (roomId === undefined) return true;
       const [store, couriers] = [this.storeFor(roomId), this.couriersFor(roomId)];
-      const tell = (frames: HuddleMessageFrame[]) => {
+      const tell = (frames: HangMessageFrame[]) => {
         for (const frame of frames) this.broadcast(frame);
         if (frames.length === 0) return;
         couriers.index.deliver();
-        couriers.huddles.deliver();
+        couriers.hangs.deliver();
       };
-      await this.huddleMessage.keepUp(store, huddle, tell, (message) => this.deleteMessage(store, message));
+      await this.hangMessage.keepUp(store, hang, tell, (message) => this.deleteMessage(store, message));
       return true;
     } catch (error) {
-      console.error("Keeping the message of the room's huddle failed:", error instanceof Error ? error.name : "unknown error");
+      console.error("Keeping the message of the room's hang failed:", error instanceof Error ? error.name : "unknown error");
       return false;
     }
   }
@@ -2419,20 +3256,20 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /**
-   * The room's own sockets, all of them or those carrying `tag`: every socket but the huddle's, whose
-   * people hear of the huddle alone, and aren't in the room for being in it.
+   * The room's own sockets, all of them or those carrying `tag`: every socket but the hang's, whose
+   * people hear of the hang alone, and aren't in the room for being in it.
    */
   private roomSockets(tag?: string): WebSocket[] {
     const sockets = tag === undefined ? this.ctx.getWebSockets() : this.ctx.getWebSockets(tag);
-    const inHuddle = this.ctx.getWebSockets(HUDDLE_TAG);
-    if (inHuddle.length === 0) return sockets;
-    const huddle = new Set(inHuddle);
-    return sockets.filter((socket) => !huddle.has(socket));
+    const inHang = this.ctx.getWebSockets(HANG_TAG);
+    if (inHang.length === 0) return sockets;
+    const hang = new Set(inHang);
+    return sockets.filter((socket) => !hang.has(socket));
   }
 
   /**
    * Everyone with at least one open socket that has them in the room, once each. A socket that shows a
-   * thread apart from the room's timeline doesn't, any more than the huddle's does whose thread it is.
+   * thread apart from the room's timeline doesn't, any more than the hang's does whose thread it is.
    */
   private present(): User[] {
     const users = new Map<string, User>();

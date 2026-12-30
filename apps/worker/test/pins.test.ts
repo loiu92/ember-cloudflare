@@ -122,7 +122,7 @@ describe("What a tab running the app from before the pins hears", () => {
   it("hears that Ember has been updated at once, and none of the room's pin frames", async () => {
     const room = await freshRoom("pin-outdated");
     const ada = await connect(room, "Ada");
-    // The app before the pins named revision 4, as a tab still running it does.
+    // The app before the pins named revision 5, as a tab still running it does.
     const old = await connect(room, "Grace", ROOM_PROTOCOL - 1);
     expect(await old.next("error")).toEqual({ type: "error", message: "Ember has been updated. Reload the page to keep chatting." });
 

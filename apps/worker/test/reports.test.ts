@@ -25,7 +25,7 @@ import {
 import { PUSHES_AT_ONCE } from "../src/at-once";
 import { MIGRATIONS } from "../src/migrations";
 import { CLEAR_REPORTS_OF, OPEN_REPORTS_OF_ADMINISTRATOR } from "../src/workspace-store";
-import { api, connect, createRoom, direct, freshDeploy, openWorkspaceSocket, post, pushBrowser, roomSql, signIn, upload, workspaceSql, type PushBrowser, type Session, type WorkspaceSocket } from "./support";
+import { api, connect, createRoom, direct, freshDeploy, openWorkspaceSocket, pauseNotifications, post, pushBrowser, roomSql, signIn, upload, workspaceSql, type PushBrowser, type Session, type WorkspaceSocket } from "./support";
 
 // Report a message, in its More actions, or someone, on their page, which Apple asks of every app where
 // people post: the workspace's administrators hear of it, see what was reported as it was then, and delete
@@ -278,13 +278,13 @@ describe("Report a message", () => {
 });
 
 describe("Report someone", () => {
-  it("keeps their name and bio as they were when reported, but not of yourself, of nobody, of someone no longer in the community, or of an agent you aren't told of", async () => {
+  it("keeps their name, bio and website as they were when reported, but not of yourself, of nobody, of someone no longer in the community, or of an agent you aren't told of", async () => {
     const [ada, grace, linus, agent, kay] = await people("Ada", "Grace", "Linus", "Agent", "Kay");
     await administrators(ada);
-    await workspaceSql("UPDATE users SET bio = ? WHERE id = ?", "Buy my course", grace.user.id);
+    await workspaceSql("UPDATE users SET bio = ?, website = ? WHERE id = ?", "Buy my course", "https://course.example", grace.user.id);
 
     await reported(reportPerson(linus, grace.user.id, { reason: "spam", note: "Her bio" }));
-    await workspaceSql("UPDATE users SET name = 'Grace H', bio = NULL WHERE id = ?", grace.user.id);
+    await workspaceSql("UPDATE users SET name = 'Grace H', bio = NULL, website = NULL WHERE id = ?", grace.user.id);
     expect((await reportsFor(ada)).open).toEqual([
       {
         id: expect.any(String),
@@ -292,7 +292,7 @@ describe("Report someone", () => {
         reason: "spam",
         note: "Her bio",
         reportedAt: expect.stringMatching(ISO_TIME),
-        subject: { kind: "person", person: { id: grace.user.id, name: "Grace", bio: "Buy my course" } },
+        subject: { kind: "person", person: { id: grace.user.id, name: "Grace", bio: "Buy my course", website: "https://course.example" } },
         handled: null,
       },
     ]);
@@ -314,10 +314,10 @@ describe("Report someone", () => {
 });
 
 describe("Reports of someone who deletes their account", () => {
-  it("keep nothing they wrote, nor their name or bio, but who reported them, why, when and how it was handled", async () => {
+  it("keep nothing they wrote, nor their name, bio or website, but who reported them, why, when and how it was handled", async () => {
     const [ada, grace, linus] = await people("Ada", "Grace", "Linus");
     await administrators(ada);
-    await workspaceSql("UPDATE users SET bio = ? WHERE id = ?", "Buy my course", grace.user.id);
+    await workspaceSql("UPDATE users SET bio = ?, website = ? WHERE id = ?", "Buy my course", "https://course.example", grace.user.id);
     const general = await createRoom("general");
     const watches = await written(grace, general.id, `<p>Cheap watches, ask ${mention(linus)}</p>`);
     const prices = await upload(grace, general.id, "prices.pdf", new TextEncoder().encode("Price list"), "application/pdf");
@@ -330,6 +330,7 @@ describe("Reports of someone who deletes their account", () => {
     const [byGrace, ofGrace, ofHerFile, ofHerMessage] = (await reportsFor(ada)).open;
     expect(ofHerMessage!.subject).toMatchObject({ message: { plainText: "Cheap watches, ask @Linus", mentions: [{ id: linus.user.id, name: "Linus" }] } });
     expect(ofHerFile!.subject).toMatchObject({ message: { attachment: { name: "prices.pdf" } } });
+    expect(ofGrace!.subject).toMatchObject({ person: { bio: "Buy my course", website: "https://course.example" } });
     const [dismissed] = await closedBy(handle(ada, ofGrace!.id, "dismissed"));
 
     await deleteAccountOf(grace);
@@ -488,6 +489,39 @@ describe("Who hears of a report", () => {
     expect(pushed.toSorted()).toEqual([...adas, "sam"]);
   });
 
+  it("pushes a report to no administrator whose notifications are paused as it's made, or by the time its turn comes, until the pause ends", async () => {
+    const [ada, priya, sam, kay, grace, linus] = await people("Ada", "Priya", "Sam", "Kay", "Grace", "Linus");
+    await administrators(ada, priya, sam, kay);
+    // Ada's pushes, as many as go at once, wait for the push service, so the rest wait their turn.
+    const adas = Array.from({ length: PUSHES_AT_ONCE }, (_, index) => `ada${index}`);
+    for (const label of adas) await subscribe(ada, label);
+    for (const [label, session] of [["priya", priya], ["sam", sam], ["kay", kay]] as const) await subscribe(session, label);
+    await pauseNotifications(sam, 60 * 60_000);
+    let answer!: () => void;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const pushed: string[] = [];
+    const sent = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const label = (input instanceof Request ? input.url : String(input)).slice(PUSH_SERVICE.length);
+      if (label.startsWith("ada")) await answered;
+      pushed.push(label);
+      return new Response(null, { status: 201 });
+    });
+
+    await reported(reportPerson(linus, grace.user.id));
+    await vi.waitFor(() => expect(sent).toHaveBeenCalledTimes(PUSHES_AT_ONCE));
+    await pauseNotifications(priya, 30 * 60_000);
+    answer();
+    await vi.waitFor(() => expect(pushed).toContain("kay"));
+    expect(pushed.toSorted()).toEqual([...adas, "kay"]);
+
+    // Once Sam's pause has ended, the next report reaches him.
+    pushed.length = 0;
+    await workspaceSql("UPDATE users SET notifications_paused_until = ? WHERE id = ?", new Date(Date.now() - 1_000).toISOString(), sam.user.id);
+    await reported(reportPerson(linus, ada.user.id));
+    await vi.waitFor(() => expect(pushed).toContain("kay"));
+    expect(pushed.toSorted()).toEqual(["kay", "sam"]);
+  });
+
   it("forgets a subscription its push service says is gone, failing nothing for whoever reported", async () => {
     const logs = vi.spyOn(console, "log").mockImplementation(() => {});
     const pushed = pushServices((endpoint) => (endpoint.endsWith("/gone") ? 410 : 201));
@@ -642,12 +676,12 @@ describe("Handling a report", () => {
           [KEEP_PERSON_REPORT, "r", "a", "b", "{}", "spam", "", "now"],
           [OPEN_REPORTS_BY_ADMINISTRATOR],
           [OPEN_REPORTS_OF_ADMINISTRATOR, "a"],
-          [REPORT_PUSHES, "a", "b"],
+          [REPORT_PUSHES, "a", "b", "now"],
           [OPEN_REPORTS, "a"],
           [HANDLED_REPORTS, "a"],
           [CLOSE_MESSAGE_REPORTS, "room", "m", "a", "now"],
           [CLOSE_PERSON_REPORTS, "b", "a", "now", "removed"],
-          [REPORT_PUSHABLE, 1, "a"],
+          [REPORT_PUSHABLE, 1, "a", "now"],
           [CLEAR_REPORTS_OF, "Deleted person", "b"],
         ] as const
       ).map(async ([query, ...params]) => ((await workspaceSql(`EXPLAIN QUERY PLAN ${query}`, ...params)) as Array<{ detail: string }>).map(({ detail }) => detail).join("; ")),

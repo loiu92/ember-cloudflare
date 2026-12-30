@@ -1,15 +1,14 @@
 import { startTransition, useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { joinsWithLink, type Invitation, type Me, type Message, type User } from "@ember/protocol";
+import { joinsWithLink, type Invitation, type Me, type User } from "@ember/protocol";
 import { ArrowDown } from "@/components/icons/iconoir";
 import { useAccount } from "@/hooks/use-account";
-import { RefusedUnboosts, RoomConnection } from "@/hooks/use-room";
 import { ScrollIntoViewContext } from "@/hooks/use-scroll-into-view";
 import { dropTarget } from "@/lib/drop-target";
-import { dateLabel, dateTimeLabel, sameDay, timeline } from "@/lib/messages";
+import { dateLabel, dateTimeLabel, sameDay, timeline, type TimelineItem } from "@/lib/messages";
 import type { Focus, RoomState } from "@/lib/room-state";
 import { cn } from "@/lib/utils";
 import { InvitationCard } from "./invitation-card";
-import { JoinedItem, MessageItem, type MessageActions, type MessageEditors, type ThreadPlace } from "./message-item";
+import { EphemeralItem, JoinedItem, MessageItem, type MessageActions, type MessageEditors, type ThreadPlace } from "./message-item";
 
 /**
  * How near the end of the room's messages a reader can be and still be at it, which keeps them there as
@@ -89,10 +88,10 @@ function DaySeparator({ at }: { at: string }) {
 }
 
 /**
- * The New line, over the first message that came while the room was marked unread: in the negative red,
- * with its word at the end.
+ * The New line, over the first message that came while the room or thread was marked unread: in the
+ * negative red, with its word at the end.
  */
-function NewSeparator() {
+export function NewSeparator() {
   return (
     <div
       role="separator"
@@ -102,6 +101,30 @@ function NewSeparator() {
       <span aria-hidden="true">New</span>
     </div>
   );
+}
+
+/**
+ * The message the New line goes over among `messages`, given an exact `unreadMessageId` (preferred when
+ * present in `messages`) and a fallback `unreadAt` timestamp. Returns null while older unloaded messages
+ * may precede the first unread message.
+ */
+export function firstUnreadMessage<T extends { id: string; createdAt: string; creator: { id: string } }>(
+  messages: readonly T[],
+  hasMore: boolean,
+  meId: string,
+  unreadMessageId: string | null,
+  unreadAt: string | null,
+): T | null {
+  if (unreadMessageId !== null) {
+    const exact = messages.find((message) => message.id === unreadMessageId);
+    if (exact) return exact;
+    // Older than the loaded slice: wait for earlier replies to be loaded.
+    if (hasMore && messages[0] && unreadMessageId < messages[0].id) return null;
+  }
+  if (unreadAt === null) return null;
+  const first = messages.find((message) => message.createdAt >= unreadAt && message.creator.id !== meId);
+  // A page that doesn't reach back before `unreadAt` may have older unread messages before it.
+  return !first || (hasMore && messages[0] !== undefined && messages[0].createdAt >= unreadAt) ? null : first;
 }
 
 interface Props {
@@ -134,12 +157,14 @@ interface Props {
   /** The message whose thread is open beside the room. */
   openThread?: string;
   /**
-   * When the room was marked unread as of, as it was opened: the first message from someone else that came
-   * since gets the New line, unless the messages loaded may not reach back to it.
+   * When the room or thread was marked unread as of, as it was opened: the first message from someone else
+   * that came since gets the New line, unless the messages loaded may not reach back to it.
    */
   newSince?: string | null;
   /** The room's pinned messages' ids, which names Pin to room or Unpin among each message's actions. */
   pinnedIds?: ReadonlySet<string>;
+  /** Exact id of the first unread message when known (e.g. from `thread.opened`), taking precedence over `newSince`. */
+  newMessageId?: string | null;
   /** Who joined the workspace, and when, for a DM started as they did, which opens with their having joined. */
   joined?: { user: User; at: string } | null;
 }
@@ -166,6 +191,7 @@ export function MessageList({
   thread,
   openThread,
   newSince = null,
+  newMessageId = null,
   joined = null,
   pinnedIds,
 }: Props) {
@@ -188,12 +214,10 @@ export function MessageList({
   // Whether the timeline has drawn every message it holds: until it has, a page that fills it shows its newest
   // messages first, unless it's a permalink's, whose message goes in the middle.
   const [drawnAll, setDrawnAll] = useState(false);
-  const items = timeline(state.messages);
+  // Those only the reader sees show among the newest messages, which they came after, once the timeline holds them.
+  const items = timeline(state.messages, state.hasNewer ? [] : state.ephemeral);
   const newestFirst = !drawnAll && !state.focus?.messageId && items.length > FIRST_DRAWN;
-  const firstNew = newSince === null ? -1 : items.findIndex(({ message }) => message.createdAt >= newSince && message.creator.id !== me.id);
-  // A page that doesn't reach back before `newSince` may have older new messages before it that aren't loaded yet,
-  // whoever wrote its first one.
-  const newLineAt = firstNew === -1 || (state.hasMore && items[0]!.message.createdAt >= newSince!) ? null : items[firstNew]!.message;
+  const newLineAt = firstUnreadMessage(state.messages, state.hasMore, me.id, newMessageId, newSince);
 
   const nearEnd = (el: HTMLElement) => !state.hasNewer && el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_PX;
 
@@ -248,7 +272,7 @@ export function MessageList({
     focused.current = state.focus;
     if (moved && state.focus) go(state.focus.messageId);
     else settle();
-  }, [state.messages, state.focus, drawnAll]);
+  }, [state.messages, state.ephemeral, state.focus, drawnAll]);
 
   // A page that showed its newest messages first draws the rest above them once they're on screen, or before the
   // view is painted where they don't fill it with room to spare, so that nothing shows above them meanwhile.
@@ -331,7 +355,9 @@ export function MessageList({
   // The line a DM started as someone joined opens with, once the room has said the timeline reaches back
   // to its start. It dates its day, which the first message then dates only if it came on another.
   const joinedLine = !thread && joined !== null && state.paged !== null && !state.hasMore ? joined : null;
-  const datedFirst = (message: Message) => joinedLine === null || message !== items[0]!.message || !sameDay(joinedLine.at, message.createdAt);
+  const datedFirst = (message: TimelineItem["message"]) => joinedLine === null || message !== items[0]!.message || !sameDay(joinedLine.at, message.createdAt);
+  // A thread's replies start under its message, without a day's heading between them.
+  const dated = ({ message, firstOfDay }: TimelineItem) => firstOfDay && (!thread || message !== items[0]!.message) && datedFirst(message);
 
   return (
     <div className="min-h-0 flex-1" {...dropTarget(onDropFiles)}>
@@ -350,54 +376,60 @@ export function MessageList({
         aria-busy={waiting || newestFirst || undefined}
       >
         <div ref={content}>
-          <RoomConnection value={state.connections}>
-            <RefusedUnboosts value={state.refusedUnboosts}>
-              <ScrollIntoViewContext value={opened}>
-                {thread?.header}
-                <div ref={top} aria-hidden className="h-px" />
-                {state.loadingOlder && <p className="py-2 text-center text-xs text-muted-foreground">Loading earlier messages…</p>}
+          <ScrollIntoViewContext value={opened}>
+            {thread?.header}
+            <div ref={top} aria-hidden className="h-px" />
+            {state.loadingOlder && <p className="py-2 text-center text-xs text-muted-foreground">Loading earlier messages…</p>}
 
-                {welcomeCard && <InvitationCard joinCode={invitation.joinCode} onDismiss={onDismissInvitation} />}
+            {welcomeCard && <InvitationCard joinCode={invitation.joinCode} onDismiss={onDismissInvitation} />}
 
-                {!thread && state.status === "open" && items.length === 0 && !state.hasMore && !state.hasNewer && !welcomeCard && (
-                  <div className="p-6 text-center text-muted-foreground">
-                    <h2 className="mb-1.5 text-xl text-foreground">{direct ? roomName : `Welcome to #${roomName}`}</h2>
-                    <p>{direct ? "This is the very beginning of your direct messages." : "This is the very beginning of the room. Say hello!"}</p>
+            {!thread && state.status === "open" && items.length === 0 && !state.hasMore && !state.hasNewer && !welcomeCard && (
+              <div className="p-6 text-center text-muted-foreground">
+                <h2 className="mb-1.5 text-xl text-foreground">{direct ? roomName : `Welcome to #${roomName}`}</h2>
+                <p>{direct ? "This is the very beginning of your direct messages." : "This is the very beginning of the room. Say hello!"}</p>
+              </div>
+            )}
+
+            {joinedLine && (
+              <div data-row="joined">
+                <DaySeparator at={joinedLine.at} />
+                <JoinedItem user={joinedLine.user} at={joinedLine.at} />
+              </div>
+            )}
+
+            {(newestFirst ? items.slice(-FIRST_DRAWN) : items).map((item) => {
+              const { message, threaded } = item;
+              if (item.ephemeral) {
+                const key = `ephemeral:${message.id}`;
+                return (
+                  <div key={key} data-row={key}>
+                    {dated(item) && <DaySeparator at={message.createdAt} />}
+                    <EphemeralItem message={item.message} actions={actions} />
                   </div>
-                )}
-
-                {joinedLine && (
-                  <div data-row="joined">
-                    <DaySeparator at={joinedLine.at} />
-                    <JoinedItem user={joinedLine.user} at={joinedLine.at} />
-                  </div>
-                )}
-
-                {(newestFirst ? items.slice(-FIRST_DRAWN) : items).map(({ message, firstOfDay, threaded }) => {
-                  // Stable from optimistic copy to stored message, and distinct across senders.
-                  const key = `${message.creator.id}:${message.clientMessageId}`;
-                  return (
-                    <div key={key} data-row={key} data-message-id={message.id}>
-                      {/* A thread's replies start under its message, without a day's heading between them. */}
-                      {firstOfDay && (!thread || message !== items[0]!.message) && datedFirst(message) && <DaySeparator at={message.createdAt} />}
-                      {message === newLineAt && <NewSeparator />}
-                      <MessageItem
-                        message={message}
-                        me={me}
-                        threaded={threaded}
-                        editing={editing.has(message.id)}
-                        actions={actions}
-                        editors={editors}
-                        thread={thread?.place}
-                        open={message.id === openThread}
-                        pinnedIds={pinnedIds}
-                      />
-                    </div>
-                  );
-                })}
-              </ScrollIntoViewContext>
-            </RefusedUnboosts>
-          </RoomConnection>
+                );
+              }
+              // Stable from optimistic copy to stored message, and distinct across senders.
+              const key = `${message.creator.id}:${item.message.clientMessageId}`;
+              return (
+                <div key={key} data-row={key} data-message-id={message.id}>
+                  {dated(item) && <DaySeparator at={message.createdAt} />}
+                  {message === newLineAt && <NewSeparator />}
+                  <MessageItem
+                    pinnedIds={pinnedIds}
+                    message={item.message}
+                    me={me}
+                    threaded={threaded}
+                    editing={editing.has(message.id)}
+                    actions={actions}
+                    editors={editors}
+                    thread={thread?.place}
+                    open={message.id === openThread}
+                    roomName={roomName}
+                  />
+                </div>
+              );
+            })}
+          </ScrollIntoViewContext>
           <div ref={bottom} aria-hidden className="h-px" />
         </div>
       </div>
