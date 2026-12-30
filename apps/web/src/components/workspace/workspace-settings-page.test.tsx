@@ -24,14 +24,17 @@ import {
   type ReleaseCheck,
   type RoleChange,
   type RoomId,
+  type SavedRoomLayout,
   type SidebarRoom,
+  type SidebarSection,
   type WorkspaceSettings,
 } from "@ember/protocol";
 import { formatOf, TOP_LEVELS, modelName, type AssistantChanges, type AssistantSettings, type NewAssistantModel } from "@ember/protocol/assistant";
 import { blockedWordUnmatchable } from "@ember/protocol/blocked-words";
 import type { Agent, Agents } from "@ember/protocol/agents";
-import { RELAY_WITHOUT_HUDDLES, type HuddleRelaySetup, type HuddlesSetup } from "@ember/protocol/huddles";
+import { RELAY_WITHOUT_HANGS, type HangRelaySetup, type HangsSetup } from "@ember/protocol/hangs";
 import type { MemberfulKeysChange, MemberfulSaved } from "@ember/protocol/memberful";
+import type { PreviewSites } from "@ember/protocol/outside";
 import type { Reports } from "@ember/protocol/reports";
 import { OPEN_WITH_SSO, type SsoSettings, type SsoSetup } from "@ember/protocol/sso";
 import { FlashProvider } from "@/components/flash";
@@ -47,12 +50,15 @@ import EMBERS_WORKFLOW from "../../../../worker/scripts/update-ember.yml?raw";
 // And its beta workflow, which the card offers a copy without one while a beta's out to try.
 import EMBERS_BETA_WORKFLOW from "../../../../worker/scripts/update-ember-beta.yml?raw";
 import {
+  AFTER_THIS_BETA,
+  BETAS_ARE_RISKIER,
   HOW_COPIES_TRY_BETAS,
   HOW_COPIES_UPDATE,
   HOW_THIS_COPY_TRIES_BETAS,
   HOW_THIS_COPY_UPDATES,
   HOW_TO_ADD_THE_BETA_WORKFLOW,
   HOW_TO_ADD_THE_WORKFLOW,
+  STAY_ON_RELEASES,
 } from "./ember-version";
 import { AGENTS_ANSWER, ASSISTANT_EXPLAINED } from "./assistant-settings";
 import { CONFIRM_STOP_OUTSIDE_AI } from "./outside-ai-settings";
@@ -70,7 +76,7 @@ vi.mock("@/lib/previews", () => ({
 const JOIN_CODE = "aB3d-Ef5h-iJ7k";
 const NEW_JOIN_CODE = "Zy9x-Wv8u-Ts7r";
 const asAdministrator: WorkspaceSettings = {
-  account: { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true },
+  account: { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
   joinCode: JOIN_CODE,
   canAdminister: true,
   memberfulSite: null,
@@ -82,6 +88,7 @@ const asAdministrator: WorkspaceSettings = {
   assistant: null,
   huddles: null,
   outsideAi: false,
+  outsidePreviewSites: [],
   cloudflareAccountId: null,
   email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: null },
   invitations: [],
@@ -136,6 +143,8 @@ interface Answers {
   ordered?: () => Response | Promise<Response>;
   /** What saving a logo answers, rather than the workspace with `LOGO`. */
   logoSaved?: () => Response | Promise<Response>;
+  /** What making, renaming or deleting a section answers, rather than the section as asked. */
+  sectioned?: () => Response | Promise<Response>;
 }
 
 /** The workspace's logo once one is uploaded. */
@@ -161,8 +170,8 @@ const RECAP: Agent = {
 };
 
 /** Answers the page's requests as the server would for `settings`, or as `answers` says. */
-function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, removed, ordered, logoSaved }: Answers = {}) {
-  let { account, emailDomains: keptDomains, email, turnstile, assistant, huddles, outsideAi, sso } = settings;
+function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, removed, ordered, logoSaved, sectioned }: Answers = {}) {
+  let { account, emailDomains: keptDomains, email, turnstile, assistant, huddles: hangs, outsideAi, outsidePreviewSites, sso } = settings;
   // The workspace's profile fields, as its settings change them.
   let fields: ProfileField[] = [];
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -174,6 +183,11 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
     }
     const removing = request.match(/^DELETE \/api\/account\/users\/(.+)$/);
     if (removing) return removed ? removed() : Response.json({ user: { ...everyone.find((user) => user.id === removing[1]), status: "deactivated" } });
+    const section = request.match(/^(PATCH|DELETE) \/api\/account\/sections\/(.+)$/);
+    if (section) {
+      if (sectioned) return sectioned();
+      return section[1] === "DELETE" ? new Response(null, { status: 204 }) : Response.json({ section: { id: section[2], ...(JSON.parse(String(init?.body)) as { name: string }) } });
+    }
     const field = request.match(/^(POST|PATCH|DELETE) \/api\/account\/profile_fields(?:\/([^/]+))?$/);
     if (field && field[1] !== "GET") {
       if (field[1] === "POST") {
@@ -193,13 +207,14 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
     }
     switch (request) {
       case "GET /api/account":
-        return Response.json({ ...settings, account, emailDomains: keptDomains, email, turnstile, assistant, huddles, outsideAi, sso });
+        return Response.json({ ...settings, account, emailDomains: keptDomains, email, turnstile, assistant, huddles: hangs, outsideAi, outsidePreviewSites, sso });
       case "PATCH /api/account": {
         if (saved) return saved();
         const {
           name = account.name,
           tagline = account.tagline,
           settings: changed,
+          huddleVideo = account.huddleVideo,
           customDomain = account.customDomain,
           emailDomains = keptDomains,
           emailFrom = email.from,
@@ -217,8 +232,13 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           tagline,
           hideTranslationButtons: changed?.hideTranslationButtons ?? account.hideTranslationButtons,
           restrictRoomCreation: changed?.restrictRoomCreation ?? account.restrictRoomCreation,
+          restrictChannelMentions: changed?.restrictChannelMentions ?? account.restrictChannelMentions,
+          restrictEveryoneMention: changed?.restrictEveryoneMention ?? account.restrictEveryoneMention,
+          warnBeforeNotifying: changed?.warnBeforeNotifying ?? account.warnBeforeNotifying,
+          joinMessages: changed?.joinMessages ?? account.joinMessages,
           huddleCameras: changed?.huddleCameras ?? account.huddleCameras,
           huddleScreens: changed?.huddleScreens ?? account.huddleScreens,
+          huddleVideo,
           customDomain,
           joinLink: changed?.joinLink ?? account.joinLink,
           openSignUp: changed?.openSignUp ?? account.openSignUp,
@@ -244,6 +264,11 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
       case "PUT /api/account/resend_api_key":
         email = { ...email, provider: "resend", resendKey: "saved" };
         return Response.json(email);
+      case "DELETE /api/account/resend_api_key":
+        email = { ...email, provider: email.cloudflare ? "cloudflare" : null, resendKey: null };
+        return Response.json(email);
+      case "POST /api/account/sending_domain_checks":
+        return Response.json({ onboarded: true });
       case "POST /api/account/test_email":
         return Response.json({ to: "ada@example.com" });
       case "PUT /api/account/turnstile_keys":
@@ -272,8 +297,10 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
           webTools: [],
           instructions: assistant?.instructions ?? "",
           promptTemplate: assistant?.promptTemplate ?? null,
+          welcomes: assistant?.welcomes ?? true,
           avatarUrl: assistant?.avatarUrl ?? EMBER_FLAME,
           avatar: assistant?.avatar ?? false,
+          avatarResized: assistant?.avatarResized ?? false,
         };
         return Response.json({ assistant, greeting: "Hello, team!" });
       }
@@ -304,24 +331,27 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
       case "PUT /api/account/outside_ai":
         ({ on: outsideAi } = JSON.parse(String(init?.body)) as { on: boolean });
         return Response.json({ on: outsideAi });
+      case "PUT /api/account/outside_ai/preview_sites":
+        ({ sites: outsidePreviewSites } = JSON.parse(String(init?.body)) as PreviewSites);
+        return Response.json({ sites: outsidePreviewSites } satisfies PreviewSites);
       case "PUT /api/account/memberful_keys": {
         const { site } = JSON.parse(String(init?.body)) as MemberfulKeysChange;
         return Response.json({ memberfulSite: site, memberfulWebhooks: true, memberfulKeys: "saved", memberfulSiteKept: settings.memberfulSiteKept } satisfies MemberfulSaved);
       }
       case "PUT /api/account/huddles":
         // The relay's TURN key is the account's, so it's kept through a change of app.
-        huddles = { appId: (JSON.parse(String(init?.body)) as HuddlesSetup).appId, relayKeyId: huddles?.relayKeyId ?? null };
-        return Response.json({ huddles });
+        hangs = { appId: (JSON.parse(String(init?.body)) as HangsSetup).appId, relayKeyId: hangs?.relayKeyId ?? null };
+        return Response.json({ huddles: hangs });
       case "DELETE /api/account/huddles":
-        huddles = null;
-        return Response.json({ huddles });
+        hangs = null;
+        return Response.json({ huddles: hangs });
       case "PUT /api/account/huddles/relay":
-        if (huddles === null) return Response.json({ error: RELAY_WITHOUT_HUDDLES }, { status: 409 });
-        huddles = { ...huddles, relayKeyId: (JSON.parse(String(init?.body)) as HuddleRelaySetup).keyId };
-        return Response.json({ huddles });
+        if (hangs === null) return Response.json({ error: RELAY_WITHOUT_HANGS }, { status: 409 });
+        hangs = { ...hangs, relayKeyId: (JSON.parse(String(init?.body)) as HangRelaySetup).keyId };
+        return Response.json({ huddles: hangs });
       case "DELETE /api/account/huddles/relay":
-        if (huddles !== null) huddles = { ...huddles, relayKeyId: null };
-        return Response.json({ huddles });
+        if (hangs !== null) hangs = { ...hangs, relayKeyId: null };
+        return Response.json({ huddles: hangs });
       case "POST /api/invitations": {
         const { emailAddresses } = JSON.parse(String(init?.body)) as { emailAddresses: string[] };
         const outcomes = emailAddresses.map((emailAddress) => ({ emailAddress, invitation: invitationTo(emailAddress), link: `https://ember.test/join/invitation#token=${emailAddress}` }));
@@ -329,8 +359,10 @@ function serve(settings: WorkspaceSettings, { saved, regenerated, roleChanged, r
       }
       case "GET /api/reports":
         return Response.json({ open: [], handled: [] } satisfies Reports);
+      case "POST /api/account/sections":
+        return sectioned ? sectioned() : Response.json({ section: { id: "s9", ...(JSON.parse(String(init?.body)) as { name: string }) } }, { status: 201 });
       case "PUT /api/account/room_order":
-        return ordered ? ordered() : Response.json({ sharedOrder: (JSON.parse(String(init?.body)) as { roomIds: RoomId[] }).roomIds });
+        return ordered ? ordered() : Response.json({ sharedOrder: (JSON.parse(String(init?.body)) as { roomIds: RoomId[] }).roomIds, sections: [] });
       default:
         throw new Error(`Unexpected request for ${request}`);
     }
@@ -350,6 +382,7 @@ const spies = () => ({
   onPersonChanged: vi.fn(),
   onFailed: vi.fn(),
   onSharedOrderSaved: vi.fn(),
+  onSectionsChanged: vi.fn(async () => {}),
   onSessionChanged: vi.fn(),
   onCheckForUpdates: vi.fn(async () => {}),
 });
@@ -359,8 +392,8 @@ type Callbacks = ReturnType<typeof spies>;
 let socketSays: (person: DirectoryUser) => void;
 /** Changes the workspace the page shows, as the workspace socket does. */
 let workspaceSays: (account: Account) => void;
-/** Changes the rooms the page shows, and the shared order, as the sidebar's list does. */
-let sidebarSays: (rooms: SidebarRoom[] | null, sharedOrder?: RoomId[]) => void;
+/** Changes the rooms the page shows, the shared order and the sections, as the sidebar's list does. */
+let sidebarSays: (rooms: SidebarRoom[] | null, sharedOrder?: RoomId[], sections?: SidebarSection[]) => void;
 /** Changes what the page shows of Ember's releases, as the workspace's release check does once the Worker answers. */
 let releaseSays: (check: ReleaseCheck) => void;
 
@@ -372,19 +405,19 @@ let releaseSays: (check: ReleaseCheck) => void;
 function Page({ me, listed, rooms: listedRooms, callbacks }: { me: Me; listed: DirectoryUser[]; rooms: SidebarRoom[] | null; callbacks: Callbacks }) {
   const [people, setPeople] = useState(() => new Map(listed.map((person) => [person.id, person])));
   const [account, setAccount] = useState<Account>({ ...asAdministrator.account, name: "Ember" });
-  const [sidebar, setSidebar] = useState<{ rooms: SidebarRoom[] | null; sharedOrder: RoomId[] }>({ rooms: listedRooms, sharedOrder: [] });
+  const [sidebar, setSidebar] = useState<{ rooms: SidebarRoom[] | null; sharedOrder: RoomId[]; sections: SidebarSection[] }>({ rooms: listedRooms, sharedOrder: [], sections: [] });
   const [releaseCheck, setReleaseCheck] = useState(release);
   socketSays = (person) => setPeople((people) => new Map(people).set(person.id, person));
   releaseSays = setReleaseCheck;
   workspaceSays = setAccount;
-  sidebarSays = (rooms, sharedOrder = []) => setSidebar({ rooms, sharedOrder });
+  sidebarSays = (rooms, sharedOrder = [], sections = []) => setSidebar({ rooms, sharedOrder, sections });
   const personChanged = (person: DirectoryUser) => {
     callbacks.onPersonChanged(person);
     socketSays(person);
   };
-  const sharedOrderSaved = (sharedOrder: RoomId[]) => {
-    callbacks.onSharedOrderSaved(sharedOrder);
-    setSidebar((sidebar) => ({ ...sidebar, sharedOrder }));
+  const sharedOrderSaved = (layout: SavedRoomLayout) => {
+    callbacks.onSharedOrderSaved(layout);
+    setSidebar((sidebar) => ({ ...sidebar, ...layout }));
   };
   // As the app's, which the page's loading waits on, it stays the same.
   const [askForAccount] = useState(() => () => (account: Account) => {
@@ -405,6 +438,7 @@ function Page({ me, listed, rooms: listedRooms, callbacks }: { me: Me; listed: D
               onPersonChanged={personChanged}
               rooms={sidebar.rooms}
               sharedOrder={sidebar.sharedOrder}
+              sections={sidebar.sections}
               onSharedOrderSaved={sharedOrderSaved}
               release={releaseCheck}
             />
@@ -453,8 +487,9 @@ describe("Community settings page", () => {
   const rooms = () => screen.queryByRole("region", { name: "Room order and permissions" });
   const membership = () => screen.queryByRole("region", { name: "Membership" });
   const domain = () => screen.queryByRole("region", { name: "Domain settings" });
+  const email = () => screen.queryByRole("region", { name: "Email" });
   const assistant = () => screen.queryByRole("region", { name: "AI assistant" });
-  const huddles = () => screen.queryByRole("region", { name: "Huddles" });
+  const hangs = () => screen.queryByRole("region", { name: "Hangs" });
 
   it("reads Basic community settings, titled Community settings, with Go Back to the last room visited", () => {
     showPage();
@@ -489,21 +524,27 @@ describe("Community settings page", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Domain settings" })).toBeInTheDocument();
     expect(screen.getByText("Choose the address people open your community at.")).toBeInTheDocument();
 
-    act(() => navigate(workspaceSectionPath("assistant-settings")));
+    act(() => navigate(workspaceSectionPath("email-settings")));
     expect(domain()).not.toBeInTheDocument();
+    expect(email()).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Email" })).toBeInTheDocument();
+    expect(screen.getByText("Choose how Ember sends invitations, join links, and sign-in codes.")).toBeInTheDocument();
+
+    act(() => navigate(workspaceSectionPath("assistant-settings")));
+    expect(email()).not.toBeInTheDocument();
     expect(assistant()).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "AI assistant" })).toBeInTheDocument();
     expect(screen.getByText("Add AI agents people can ask in the chat.")).toBeInTheDocument();
 
-    act(() => navigate(workspaceSectionPath("huddles-settings")));
+    act(() => navigate(workspaceSectionPath("hangs-settings")));
     expect(assistant()).not.toBeInTheDocument();
-    expect(huddles()).toBeInTheDocument();
-    expect(screen.getByRole("heading", { level: 1, name: "Huddles" })).toBeInTheDocument();
+    expect(hangs()).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Hangs" })).toBeInTheDocument();
     expect(screen.getByText("Audio and video chat in your rooms.")).toBeInTheDocument();
 
     act(() => navigate("/account/edit#account_name"));
     expect(community()).toBeInTheDocument();
-    expect(huddles()).not.toBeInTheDocument();
+    expect(hangs()).not.toBeInTheDocument();
   });
 
   it("keeps what's typed in one section while another shows", async () => {
@@ -533,15 +574,26 @@ describe("Community settings page", () => {
 
 describe("Version", () => {
   /** Ember 0.2's page on GitHub, with its notes. */
-  const NOTES = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.2.0";
+  const NOTES = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.2.0";
   /** The time the tests run at: noon, so that a minute before it or after it is the same day, whenever they're run. */
   const NOW = new Date("2026-10-12T12:00:00");
   /** When GitHub named the newest release to the Worker, just now, and what the card says of it. */
   const CHECKED_AT = NOW.toISOString();
   const LAST_CHECKED = `Last checked today at ${timeLabel(new Date(CHECKED_AT))}.`;
-  const card = () => screen.findByRole("region", { name: /^Ember \d(?!.* is out to try$)/ });
-  /** The box under it that offers a beta to try, apart from it. */
-  const betaBox = () => screen.queryByRole("region", { name: / is out to try$/ });
+  /** What the card says on the newest release, in the project owner's words, and on a beta ahead of it. */
+  const CURRENT = "You are current with the latest public released build.";
+  const AHEAD = "You're on a beta ahead of it, so there's no public release to update to yet.";
+  /** The section `heading` names, the card's or the Beta section's, if it's there. */
+  const sectionNamedBy = (heading: string) => screen.queryAllByRole("region").find((region) => region.getAttribute("aria-labelledby") === heading) ?? null;
+  /** The card, which speaks of Ember's public releases, once the Worker has said. */
+  const card = () =>
+    waitFor(() => {
+      const shown = sectionNamedBy("ember-version-heading");
+      if (!shown) throw new Error("The card isn't shown yet");
+      return shown;
+    });
+  /** The red Beta section under it, apart from it, if it's there. */
+  const betaSection = () => sectionNamedBy("ember-beta-heading");
   /** What heads General, its title and what it's for, which the card comes right after. */
   const headingOfGeneral = () => screen.getByRole("heading", { level: 1, name: "Basic community settings" }).parentElement!;
   /** What the Worker says of a copy on GitHub, as its deploy told it, while Ember 0.2 is out, if `copy` is given. */
@@ -570,14 +622,15 @@ describe("Version", () => {
   }
 
   it.each([null, { repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true }])(
-    "shows administrators which release this is once the Worker has said, at the top of General (copy: %j)",
+    "says on the newest release that it's current with it, at the top of General, with no Beta section (copy: %j)",
     async (copy) => {
       release = { release: "0.1", beta: false, newest: { release: "0.1", version: "0.1.0", notes: NOTES, newer: false }, checkedAt: CHECKED_AT, newestBeta: null, copy };
       showPage();
       const shown = await card();
-      expect(shown.textContent).toBe(`Ember 0.1This is the newest release.Check for updates${LAST_CHECKED}`);
+      expect(shown.textContent).toBe(`Ember 0.1${CURRENT}Check for updates${LAST_CHECKED}`);
       expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
       expect(headingOfGeneral().nextElementSibling).toBe(shown);
+      expect(betaSection()).not.toBeInTheDocument();
     },
   );
 
@@ -618,20 +671,27 @@ describe("Version", () => {
     release = { release: "0.1", beta: false, newest: null, checkedAt: null, newestBeta: null, copy: null };
     showPage();
     expect((await card()).textContent).toBe("Ember 0.1GitHub didn't say whether a newer release is out.Check for updates");
+    expect(betaSection()).not.toBeInTheDocument();
   });
 
-  it("says a beta is one, ahead of the newest release, until its release is out", async () => {
-    const releaseNotes = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.1.0";
+  it("names the newest public release to a beta ahead of it, which the Beta section says is a beta, until its release is out", async () => {
+    const releaseNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.1.0";
     release = { release: "0.2 beta 1", beta: true, newest: { release: "0.1", version: "0.1.0", notes: releaseNotes, newer: false }, checkedAt: CHECKED_AT, newestBeta: null, copy: null };
     showPage();
     let shown = await card();
-    expect(shown.textContent).toBe(`Ember 0.2 beta 1This is a beta, ahead of Ember 0.1, the newest release.Check for updates${LAST_CHECKED}`);
+    expect(shown.textContent).toBe(`Ember 0.1 is the latest public release${AHEAD}Check for updates${LAST_CHECKED}`);
     expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
+    let beta = betaSection()!;
+    expect(shown.nextElementSibling).toBe(beta);
+    expect(beta.textContent).toBe(`Ember 0.2 beta 1This is a beta.${BETAS_ARE_RISKIER}${AFTER_THIS_BETA}`);
+    expect(within(beta).queryByRole("link")).not.toBeInTheDocument();
     cleanup();
 
     release = { release: "0.2 beta 1", beta: true, newest: null, checkedAt: null, newestBeta: null, copy: null };
     showPage();
-    expect((await card()).textContent).toBe("Ember 0.2 beta 1This is a beta. GitHub didn't say whether its release is out.Check for updates");
+    expect((await card()).textContent).toBe("Ember's latest public releaseGitHub didn't say which release that is.Check for updates");
+    beta = betaSection()!;
+    expect(beta.textContent).toBe(`Ember 0.2 beta 1This is a beta.${BETAS_ARE_RISKIER}${AFTER_THIS_BETA}`);
     cleanup();
 
     release = { ...newerFor(), release: "0.2 beta 1", beta: true };
@@ -640,11 +700,12 @@ describe("Version", () => {
     expect(within(shown).getByRole("heading", { level: 2 })).toHaveTextContent("Ember 0.2 is available");
     expect(shown).toHaveTextContent("This is Ember 0.2 beta 1.");
     expect(linksIn(shown)).toEqual({ "What's new": NOTES, "How to update": UPDATING_EMBER });
+    expect(betaSection()).not.toBeInTheDocument();
   });
 
   describe("Betas", () => {
     /** Ember 0.3 beta 1's page on GitHub, with its notes. */
-    const BETA_NOTES = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.3.0-beta.1";
+    const BETA_NOTES = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0-beta.1";
     /** What the Worker says of Ember 0.2, the newest release, while 0.3 beta 1 is out ahead of it, to a copy on GitHub if `copy` is given. */
     const betaOutFor = (copy: CopyOnGitHub | null = null): ReleaseCheck => ({
       release: "0.2",
@@ -654,36 +715,42 @@ describe("Version", () => {
       newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: true },
       copy,
     });
-    /** The box that offers the beta, which is there. */
-    const shownBetaBox = () => {
-      const box = betaBox();
-      expect(box).toBeInTheDocument();
-      return box!;
+    /** The Beta section, which is there. */
+    const shownBetaSection = () => {
+      const section = betaSection();
+      expect(section).toBeInTheDocument();
+      return section!;
+    };
+    /** Whether `section` is red, saying in its red that betas are the riskier choice, with `warning` the whole of what it warns. */
+    const expectRed = (section: HTMLElement, warning: string) => {
+      expect(section).toHaveClass("border-beta-border", "bg-beta-background");
+      expect(within(section).getByRole("heading", { level: 2 })).toHaveClass("text-beta-ink");
+      expect(within(section).getByText(warning)).toHaveClass("text-beta-ink");
+      expect(warning).toMatch(/^Betas are the riskier choice: /);
     };
 
-    it("offers the newest release the beta out ahead of it to try, in a red box of its own under the card, linking a copy with the beta workflow to running it", async () => {
+    it("offers the newest release the beta out ahead of it to try, in a red section of its own under the card, linking a copy with the beta workflow to running it", async () => {
       release = betaOutFor({ repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true });
       showPage();
       const shown = await card();
-      expect(shown.textContent).toBe(`Ember 0.2This is the newest release.Check for updates${LAST_CHECKED}`);
+      expect(shown.textContent).toBe(`Ember 0.2${CURRENT}Check for updates${LAST_CHECKED}`);
       expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
-      const box = shownBetaBox();
+      const section = shownBetaSection();
       expect(headingOfGeneral().nextElementSibling).toBe(shown);
-      expect(shown.nextElementSibling).toBe(box);
-      // A little red, as a beta is experimental.
-      expect(box).toHaveClass("border-beta-border", "bg-beta-background");
-      expect(within(box).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 1 is out to try$/);
-      expect(box).toHaveTextContent(HOW_THIS_COPY_TRIES_BETAS);
-      expect(linksIn(box)).toEqual({ "What's in it": BETA_NOTES, "Open GitHub action to try it": "https://github.com/someone/my-ember/actions/workflows/update-ember-beta.yml" });
+      expect(shown.nextElementSibling).toBe(section);
+      expectRed(section, `${BETAS_ARE_RISKIER} ${STAY_ON_RELEASES}`);
+      expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 1 is out to try$/);
+      expect(section).toHaveTextContent(HOW_THIS_COPY_TRIES_BETAS);
+      expect(linksIn(section)).toEqual({ "What's in it": BETA_NOTES, "Open GitHub action to try it": "https://github.com/someone/my-ember/actions/workflows/update-ember-beta.yml" });
     });
 
     it("links a copy without the beta workflow to GitHub's editor, on the branch that deploys, with Ember's filled in to commit", async () => {
       release = betaOutFor({ repository: "someone/my-ember", branch: "release/v1#stable", workflow: true, betaWorkflow: false });
       showPage();
       await card();
-      const box = shownBetaBox();
-      expect(box).toHaveTextContent(HOW_TO_ADD_THE_BETA_WORKFLOW);
-      const { "Add GitHub action to try betas": add, ...others } = linksIn(box);
+      const section = shownBetaSection();
+      expect(section).toHaveTextContent(HOW_TO_ADD_THE_BETA_WORKFLOW);
+      const { "Add GitHub action to try betas": add, ...others } = linksIn(section);
       expect(others).toEqual({ "What's in it": BETA_NOTES });
       const editor = new URL(add!);
       expect(`${editor.origin}${editor.pathname}`).toBe("https://github.com/someone/my-ember/new/release/v1%23stable");
@@ -697,39 +764,56 @@ describe("Version", () => {
       release = betaOutFor();
       showPage();
       await card();
-      const box = shownBetaBox();
-      expect(box).toHaveTextContent(HOW_COPIES_TRY_BETAS);
-      expect(linksIn(box)).toEqual({ "What's in it": BETA_NOTES, "How to try a beta": TRYING_BETAS });
+      const section = shownBetaSection();
+      expect(section).toHaveTextContent(HOW_COPIES_TRY_BETAS);
+      expect(linksIn(section)).toEqual({ "What's in it": BETA_NOTES, "How to try a beta": TRYING_BETAS });
     });
 
-    it("offers no beta while a newer release is out to update to, or the beta isn't newer", async () => {
-      release = { ...newerFor({ repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true }), newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: true } };
+    it.each([
+      { on: "a release", name: "0.1", beta: false },
+      { on: "a beta the release has passed", name: "0.2 beta 1", beta: true },
+    ])("offers the beta beside a newer release to update to, to $on, so that it isn't missed", async ({ name, beta }) => {
+      const copy = { repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true };
+      release = { ...newerFor(copy), release: name, beta, newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: true } };
       showPage();
-      let shown = await card();
+      const shown = await card();
       expect(within(shown).getByRole("heading", { level: 2 })).toHaveTextContent("Ember 0.2 is available");
-      expect(betaBox()).not.toBeInTheDocument();
+      expect(shown).toHaveTextContent(`This is Ember ${name}.`);
       expect(Object.keys(linksIn(shown))).toEqual(["What's new", "Open GitHub action to update"]);
-      cleanup();
+      const section = shownBetaSection();
+      expect(shown.nextElementSibling).toBe(section);
+      expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 1 is out to try$/);
+      expectRed(section, `${BETAS_ARE_RISKIER} ${STAY_ON_RELEASES}`);
+      expect(section).toHaveTextContent(HOW_THIS_COPY_TRIES_BETAS);
+      expect(linksIn(section)).toEqual({ "What's in it": BETA_NOTES, "Open GitHub action to try it": "https://github.com/someone/my-ember/actions/workflows/update-ember-beta.yml" });
+    });
 
+    it("says on the newest beta, with no newer one out, that it's current with it, in the Beta section, offering nothing", async () => {
       release = { ...betaOutFor(), release: "0.3 beta 1", beta: true, newestBeta: { release: "0.3 beta 1", version: "0.3.0-beta.1", notes: BETA_NOTES, newer: false } };
       showPage();
-      shown = await card();
-      // The newest beta, as no newer one is out.
-      expect(shown.textContent).toBe(`Ember 0.3 beta 1This is the newest beta, ahead of Ember 0.2, the newest release.Check for updates${LAST_CHECKED}`);
+      const shown = await card();
+      expect(shown.textContent).toBe(`Ember 0.2 is the latest public release${AHEAD}Check for updates${LAST_CHECKED}`);
       expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
-      expect(betaBox()).not.toBeInTheDocument();
+      const section = shownBetaSection();
+      expect(section.textContent).toBe(`Ember 0.3 beta 1You are current with the newest beta.${BETAS_ARE_RISKIER}${AFTER_THIS_BETA}`);
+      expectRed(section, BETAS_ARE_RISKIER);
+      expect(within(section).queryByRole("link")).not.toBeInTheDocument();
     });
 
-    it("tells a beta of the beta after it as of an update, which Update Ember brings", async () => {
-      const nextNotes = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare/releases/tag/v0.3.0-beta.2";
+    it("tells a beta of the beta after it in the Beta section, which Update Ember brings, while the card speaks of public releases alone", async () => {
+      const nextNotes = "https://github.com/NYLLON-SOFTWARE/ember/releases/tag/v0.3.0-beta.2";
       release = { ...betaOutFor({ repository: "someone/my-ember", branch: "main", workflow: true, betaWorkflow: true }), release: "0.3 beta 1", beta: true, newestBeta: { release: "0.3 beta 2", version: "0.3.0-beta.2", notes: nextNotes, newer: true } };
       showPage();
       const shown = await card();
-      expect(within(shown).getByRole("heading", { level: 2 })).toHaveTextContent("Ember 0.3 beta 2 is available");
-      expect(shown).toHaveTextContent("This is Ember 0.3 beta 1.");
-      expect(shown).toHaveTextContent(HOW_THIS_COPY_UPDATES);
-      expect(betaBox()).not.toBeInTheDocument();
-      expect(linksIn(shown)).toEqual({ "What's new": nextNotes, "Open GitHub action to update": "https://github.com/someone/my-ember/actions/workflows/update-ember.yml" });
+      expect(shown.textContent).toBe(`Ember 0.2 is the latest public release${AHEAD}Check for updates${LAST_CHECKED}`);
+      expect(within(shown).queryByRole("link")).not.toBeInTheDocument();
+      const section = shownBetaSection();
+      expect(within(section).getByRole("heading", { level: 2 })).toHaveTextContent(/^Ember 0\.3 beta 2 is available$/);
+      expect(section).toHaveTextContent("This is Ember 0.3 beta 1.");
+      expectRed(section, BETAS_ARE_RISKIER);
+      expect(section).not.toHaveTextContent(STAY_ON_RELEASES);
+      expect(section).toHaveTextContent(HOW_THIS_COPY_UPDATES);
+      expect(linksIn(section)).toEqual({ "What's new": nextNotes, "Open GitHub action to update": "https://github.com/someone/my-ember/actions/workflows/update-ember.yml" });
     });
   });
 
@@ -985,7 +1069,7 @@ describe("Workspace logo", () => {
   it("shows administrators Ember's stock icon above the workspace's name, to change with a logo", async () => {
     showPage();
     await nameField();
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
     expect(picker()).toBeEnabled();
     expect(picker()).toHaveAttribute("type", "file");
     expect(picker()).toHaveAttribute("accept", "image/*");
@@ -1029,7 +1113,7 @@ describe("Workspace logo", () => {
     await user.click(removeButton()!);
 
     await waitFor(() => expect(removeButton()).toBeNull());
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
     expect(fetch).toHaveBeenCalledWith(LOGO_PATH, expect.objectContaining({ method: "DELETE" }));
     expect(onAccountChanged).toHaveBeenLastCalledWith(asAdministrator.account);
     expect(screen.queryByRole("alert")).toBeNull();
@@ -1044,7 +1128,7 @@ describe("Workspace logo", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(LOGO_TOO_LARGE);
     expect(uploads()).toEqual([]);
-    expect(logo()).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(logo()).toHaveAttribute("src", "/logos/stock-logo.png");
   });
 
   it("says why a logo couldn't be saved, showing the logo as it was", async () => {
@@ -1077,7 +1161,56 @@ describe("Workspace logo", () => {
     expect(screen.queryByRole("button", { name: "Remove icon" })).toBeNull();
 
     act(() => workspaceSays(asMember.account));
-    expect(screen.getByRole("img", { name: "Account logo" })).toHaveAttribute("src", "/logos/app-icon.png");
+    expect(screen.getByRole("img", { name: "Account logo" })).toHaveAttribute("src", "/logos/stock-logo.png");
+  });
+});
+
+describe("Warn before notifying a room of six or more", () => {
+  it("lets an administrator turn off the composer's question before @channel, @here or @everyone notifies a big room, and on again, saved with whatever else moved by Save changes", async () => {
+    const { onAccountChanged, user } = showPage();
+    const warn = await screen.findByRole("switch", { name: "Warn before notifying a room of six or more" });
+    expect(warn).toBeChecked();
+    expect(warn).toHaveAccessibleDescription("Ask people to confirm before @channel, @here or @everyone notifies a room of six or more.");
+
+    await user.click(warn);
+    await user.click(screen.getByRole("switch", { name: "Hide translation buttons" }));
+    expect(saved()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, hideTranslationButtons: false, warnBeforeNotifying: false }));
+    expect(warn).not.toBeChecked();
+
+    await user.click(warn);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, hideTranslationButtons: false }));
+    expect(saved()).toEqual([
+      { name: "Analytical Engines", tagline: "", settings: { hideTranslationButtons: false, warnBeforeNotifying: false } },
+      { name: "Analytical Engines", tagline: "", settings: { warnBeforeNotifying: true } },
+    ]);
+    expect(warn).toBeChecked();
+  });
+});
+
+describe("Show a message when people join rooms", () => {
+  it("lets an administrator turn off join lines in open rooms of more than 20 people, as Slack's switch does, and on again, saved by Save changes", async () => {
+    const { onAccountChanged, user } = showPage();
+    const joins = await screen.findByRole("switch", { name: "Show a message when people join rooms" });
+    expect(joins).toBeChecked();
+    expect(joins).toHaveAccessibleDescription("Post a line in each room as someone joins it. When it's off, only private rooms and rooms of 20 people or fewer do.");
+
+    await user.click(joins);
+    expect(saved()).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, joinMessages: false }));
+    expect(joins).not.toBeChecked();
+
+    await user.click(joins);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith(asAdministrator.account));
+    expect(saved()).toEqual([
+      { name: "Analytical Engines", tagline: "", settings: { joinMessages: false } },
+      { name: "Analytical Engines", tagline: "", settings: { joinMessages: true } },
+    ]);
+    expect(joins).toBeChecked();
   });
 });
 
@@ -1216,8 +1349,8 @@ describe("Sign in with Memberful", () => {
     apiKey: "K3w9mZsQp7vLx2Nc8RfT4yHb",
     webhookSecret: "a91c6e7f0b2d4e58b3f6a1c9d0e7b2f4",
   };
-  /** What the card says of Memberful while it has the site's keys. */
-  const LETS_MEMBERS_IN = `Members of ${SITE} join and sign in with their Memberful account. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`;
+  /** What the card says of Memberful while it has the site's keys, and Ember can't send email. */
+  const LETS_MEMBERS_IN = `Members of ${SITE} join and sign in with their Memberful account. Once Ember can send email, they can sign in on its own sign-in page with a code it emails them. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`;
   /** And while it hasn't, and is off. */
   const SETS_UP_FIRST = "Members of a Memberful site join and sign in with their Memberful account. Turning this on sets up Memberful first.";
   const memberfulSwitch = () => screen.findByRole("switch", { name: "Memberful" });
@@ -1471,10 +1604,55 @@ describe("Sign in with Memberful", () => {
     expect(await joinLink()).toBeInTheDocument();
   });
 
+  it("says members sign in on Ember's own sign-in page with a code it emails them while it can send email", async () => {
+    serve(withMemberful({ ...withKeys, email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: "Ember <ember@example.com>" } }));
+    showPage();
+    expect(await memberfulSwitch()).toHaveAccessibleDescription(
+      `Members of ${SITE} join and sign in with their Memberful account. They sign in on Ember's own sign-in page with a code it emails them, or on Memberful's. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`,
+    );
+    expect(within(memberfulCard()).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
+  });
+
+  it("offers Set up email beside Change keys until Ember can send email, after which members sign in with a code it emails them", async () => {
+    serve(withMemberful(withKeys));
+    const { user } = showPage();
+    const on = await memberfulSwitch();
+    expect(on).toHaveAccessibleDescription(LETS_MEMBERS_IN);
+    expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Change keys"]);
+    const setUpEmail = within(memberfulCard()).getByRole("link", { name: "Set up email" });
+    expect(setUpEmail).toHaveAttribute("href", workspaceSectionPath("email-settings"));
+
+    await user.click(setUpEmail);
+    expect(location.hash).toBe("#email-settings");
+    const emailPanel = screen.getByRole("region", { name: "Email" });
+    await user.click(within(emailPanel).getByRole("radio", { name: "Cloudflare Email Service" }));
+    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await user.click(within(emailPanel).getByRole("button", { name: "Save changes" }));
+    await screen.findByText(CHANGES_SAVED);
+    expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }]);
+
+    act(() => navigate(workspaceSectionPath("membership-settings")));
+    expect(on).toHaveAccessibleDescription(
+      `Members of ${SITE} join and sign in with their Memberful account. They sign in on Ember's own sign-in page with a code it emails them, or on Memberful's. Turned off, it lets nobody new join, but those who did keep signing in with it. A member whose membership lapses is signed out until it's renewed.`,
+    );
+    expect(within(memberfulCard()).getAllByRole("button").map((button) => button.textContent)).toEqual(["Change keys"]);
+    expect(within(memberfulCard()).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
+  });
+
+  it("offers Set up email alone while the deployment's secrets give the keys and take webhooks, and Ember can't send email", async () => {
+    serve(withMemberful({ ...withKeys, memberfulKeys: "secret" }));
+    showPage();
+    expect(await memberfulSwitch()).toHaveAccessibleDescription(LETS_MEMBERS_IN);
+    expect(within(memberfulCard()).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(memberfulCard()).getByRole("link", { name: "Set up email" })).toHaveAttribute("href", workspaceSectionPath("email-settings"));
+  });
+
   it("says the deployment's secrets give the keys, with nothing to set up, and how to hear Memberful's webhooks while they lack what that takes", async () => {
     serve(withMemberful({ ...withKeys, memberfulKeys: "secret", memberfulWebhooks: false }));
     showPage();
     expect(await memberfulSwitch()).toBeChecked();
+    // Nor whether members sign in with a code Ember emails them, since the secrets may lack the API key that takes.
+    expect(await memberfulSwitch()).toHaveAccessibleDescription(expect.not.stringContaining("code"));
     const card = memberfulCard();
     expect(card).toHaveTextContent("The site and its keys are this Worker's secrets, MEMBERFUL_URL and the rest.");
     const steps = within(card).getByRole("list", { name: "Steps to sign out members whose membership lapses" });
@@ -1579,12 +1757,12 @@ describe("Ways to join", () => {
     const link = await way("Join link");
     expect(link).toBeChecked();
     expect(link).toHaveAccessibleDescription("Anyone with the link can create an account.");
-    // Ember emails its links, so until it can send email, turning it on sets that up first.
+    // Ember emails its links, so until it can send email, its switch stays off and links to Email in Admin.
     const emailDomain = await way("Email domain");
     expect(emailDomain).not.toBeChecked();
-    expect(emailDomain).toBeEnabled();
+    expect(emailDomain).toBeDisabled();
     expect(emailDomain).toHaveAccessibleDescription(
-      "People with an email address at your domains join with a link Ember emails them. Ember can't send email yet, so turning this on sets that up first.",
+      "People with an email address at your domains join with a link Ember emails them. Set up email first to turn this on.",
     );
     expect(await way("Memberful")).not.toBeChecked();
     const sso = await way("Single sign-on");
@@ -1912,71 +2090,61 @@ describe("Join with an email domain", () => {
     expect(screen.queryByText(CHANGES_SAVED)).not.toBeInTheDocument();
   });
 
-  it("says when it's on but Ember can email nobody a link until email is set up, with Set up email, and can still be turned off", async () => {
+  it("says when it's on but Ember can email nobody a link until email is set up, with a link to Email, and can still be turned off", async () => {
     serve(letsIn(["example.org"], asAdministrator));
     const { user } = showPage();
     const toggle = await emailDomain();
     expect(toggle).toBeChecked();
     expect(toggle).toBeEnabled();
     expect(toggle).toHaveAccessibleDescription("It's on, but Ember can't send email, so nobody gets a link to join with until email is set up.");
-    await user.click(within(card()).getByRole("button", { name: "Set up email" }));
-    expect(await screen.findByRole("dialog", { name: "Set up email" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(within(card()).getByRole("link", { name: "Set up email" })).toHaveAttribute("href", workspaceSectionPath("email-settings"));
 
     await user.click(toggle);
     await waitFor(() => expect(saved()).toEqual([{ settings: { emailDomainSignUp: false } }]));
-    expect(within(card()).queryByRole("button", { name: "Set up email" })).not.toBeInTheDocument();
+    expect(toggle).not.toBeChecked();
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription("People with an email address at your domains join with a link Ember emails them. Set up email first to turn this on.");
+    expect(within(card()).getByRole("link", { name: "Set up email" })).toHaveAttribute("href", workspaceSectionPath("email-settings"));
   });
 
-  /** Sets up email with Resend in Set up email, from `from`, as an administrator does. */
-  async function setUpResend(user: ReturnType<typeof userEvent.setup>, from = "Ember <ember@example.com>") {
-    await user.click(await screen.findByRole("radio", { name: "Resend" }));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await user.type(await screen.findByRole("textbox", { name: "API key" }), "re_123{Enter}");
-    await user.type(await screen.findByRole("textbox", { name: "From" }), `${from}{Enter}`);
-    await user.click(await screen.findByRole("button", { name: "Done" }));
-  }
-
-  it("sets up email as it's turned on before Ember can send any, then opens its list", async () => {
+  it("disables its switch and links to the Email tab until Ember can send email, then lets the administrator turn it on", async () => {
     const { user } = showPage();
     const toggle = await emailDomain();
-    await user.click(toggle);
-    expect(await screen.findByRole("dialog", { name: "Set up email" })).toBeInTheDocument();
     expect(toggle).not.toBeChecked();
-    await setUpResend(user);
+    expect(toggle).toBeDisabled();
+    expect(toggle).toHaveAccessibleDescription("People with an email address at your domains join with a link Ember emails them. Set up email first to turn this on.");
 
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(toggle).toBeChecked();
+    await user.click(within(card()).getByRole("link", { name: "Set up email" }));
+    expect(location.hash).toBe("#email-settings");
+    const emailPanel = screen.getByRole("region", { name: "Email" });
+    await user.click(within(emailPanel).getByRole("radio", { name: "Resend" }));
+    await user.type(within(emailPanel).getByRole("textbox", { name: "API key" }), "re_123");
+    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await user.click(within(emailPanel).getByRole("button", { name: "Save changes" }));
+    await screen.findByText(CHANGES_SAVED);
+    expect(emailPanel).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend.");
+
+    act(() => navigate(workspaceSectionPath("membership-settings")));
+    expect(toggle).toBeEnabled();
     expect(toggle).toHaveAccessibleDescription("People with an email address at your domains join with a link Ember emails them.");
+    expect(within(card()).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
+
+    await user.click(toggle);
+    expect(toggle).toBeChecked();
     expect(domainField()).toBeInTheDocument();
     expect(saveButton()).toHaveAccessibleName("Save and turn on");
     expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }]);
-    expect(screen.getByRole("region", { name: "Email" })).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend.");
-  });
 
-  it("turns on with the domains it kept once email is set up", async () => {
-    serve({ ...asAdministrator, emailDomains: ["example.org"] });
-    const { onAccountChanged, user } = showPage();
-    await user.click(await emailDomain());
-    await setUpResend(user);
-    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, emailDomainSignUp: true, emailDomains: ["example.org"] }));
-    expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }, { settings: { emailDomainSignUp: true } }]);
-    expect(domainsListed()).toEqual(["example.org"]);
-  });
+    // Stopping email while adding the first domain closes the editor instead of leaving the switch checked and disabled.
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    act(() => navigate(workspaceSectionPath("email-settings")));
+    await user.click(within(emailPanel).getByRole("button", { name: "Stop sending email" }));
+    await waitFor(() => expect(within(emailPanel).queryByRole("button", { name: "Stop sending email" })).not.toBeInTheDocument());
 
-  it("stays off when Set up email closes before Ember can send email", async () => {
-    const { user } = showPage();
-    const toggle = await emailDomain();
-    await user.click(toggle);
-    await user.click(await screen.findByRole("radio", { name: "Resend" }));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await user.type(await screen.findByRole("textbox", { name: "API key" }), "re_123{Enter}");
-    await screen.findByRole("dialog", { name: "Choose the From address" });
-    await user.click(screen.getByRole("button", { name: "Close" }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    act(() => navigate(workspaceSectionPath("membership-settings")));
     expect(toggle).not.toBeChecked();
+    expect(toggle).toBeDisabled();
     expect(within(card()).queryByRole("textbox", { name: "Add a domain" })).not.toBeInTheDocument();
-    expect(saved()).toEqual([]);
   });
 
   it.each([
@@ -2102,29 +2270,34 @@ describe("Blocked words", () => {
 });
 
 describe("Sending email", () => {
-  showingSection("membership-settings");
+  showingSection("email-settings");
 
-  it("gives administrators the Email card after Who can join, whose Set up email shows what it set up", async () => {
+  it("gives administrators email settings directly on the Email tab, without an Email card in Membership", async () => {
     const { user } = showPage();
     const email = await screen.findByRole("region", { name: "Email" });
-    const following = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-    expect(following(screen.getByRole("region", { name: "Who can join" }), email)).toBe(true);
-    expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password.");
+    expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.");
 
-    await user.click(within(email).getByRole("button", { name: "Set up email" }));
-    await user.click(await screen.findByRole("radio", { name: "Cloudflare Email Service" }));
-    await user.click(screen.getByRole("button", { name: "Continue" }));
-    await user.click(await screen.findByRole("button", { name: "Continue" }));
-    await user.type(await screen.findByRole("textbox", { name: "From" }), "Ember <ember@example.com>{Enter}");
-    await user.click(await screen.findByRole("button", { name: "Done" }));
+    await user.click(within(email).getByRole("radio", { name: "Resend" }));
+    await user.type(within(email).getByRole("textbox", { name: "API key" }), "re_123");
+    await user.type(within(email).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await user.click(within(email).getByRole("button", { name: "Save changes" }));
+    expect(await screen.findByText(CHANGES_SAVED)).toBeInTheDocument();
     expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }]);
-    expect(email).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Cloudflare Email Service.");
+    expect(email).toHaveTextContent("Ember sends email from Ember <ember@example.com> with Resend.");
     expect(within(email).getByRole("button", { name: "Send me a test email" })).toBeEnabled();
-    // Nothing else changed, so Who can join stays as it was.
-    expect(await screen.findByRole("switch", { name: "Email domain" })).not.toBeChecked();
 
-    await user.click(within(email).getByRole("button", { name: "Change" }));
-    expect(await screen.findByRole("radio", { name: "Cloudflare Email Service" })).toBeChecked();
+    // Changing From directly works without re-entering the saved Resend API key.
+    const from = within(email).getByRole("textbox", { name: "From" });
+    await user.clear(from);
+    await user.type(from, "Ember <chat@example.com>");
+    await user.click(within(email).getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(saved()).toEqual([{ emailFrom: "Ember <ember@example.com>" }, { emailFrom: "Ember <chat@example.com>" }]));
+    expect(email).toHaveTextContent("Ember sends email from Ember <chat@example.com> with Resend.");
+
+    // Membership has no Email card, and Who can join stays as it was.
+    act(() => navigate(workspaceSectionPath("membership-settings")));
+    expect(screen.queryByRole("region", { name: "Sending email" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Email domain" })).not.toBeChecked();
   });
 
   it("stops sending email once the administrator confirms Stop sending email, as Invite by email and Email domain then say", async () => {
@@ -2138,20 +2311,22 @@ describe("Sending email", () => {
     const { user } = showPage();
     const email = await screen.findByRole("region", { name: "Email" });
     await user.click(within(email).getByRole("button", { name: "Stop sending email" }));
-    expect(await within(email).findByRole("button", { name: "Set up email" })).toBeInTheDocument();
+    await waitFor(() => expect(within(email).queryByRole("button", { name: "Stop sending email" })).not.toBeInTheDocument());
     expect(saved()).toEqual([{ emailFrom: null }]);
-    expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password.");
+    expect(email).toHaveTextContent("Ember can't send email yet, so it can't email invitations, the links people at your email domains join with, or codes to reset a forgotten password or sign in.");
+
+    act(() => navigate(workspaceSectionPath("membership-settings")));
     expect(within(screen.getByRole("region", { name: "Invite by email" })).getByRole("button", { name: "Create invite links" })).toBeInTheDocument();
     expect(screen.getByRole("switch", { name: "Email domain" })).toHaveAccessibleDescription(
       "It's on, but Ember can't send email, so nobody gets a link to join with until email is set up.",
     );
   });
 
-  it("shows members no Email card", async () => {
+  it("tells members community admins manage email", async () => {
     serve({ ...asMember, email: { provider: "cloudflare", resendKey: null, cloudflare: true, from: "Ember <ember@example.com>" } });
     showPage(asLinus);
-    expect(await joinLink()).toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "Email" })).not.toBeInTheDocument();
+    expect(await screen.findByText("Community admins manage email.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Sending email" })).not.toBeInTheDocument();
   });
 });
 
@@ -2162,11 +2337,11 @@ describe("Check that people are people with Cloudflare Turnstile", () => {
   /** Workspace settings for administrators while Open lets anyone sign up, with Turnstile's keys from `turnstile`. */
   const open = (turnstile: WorkspaceSettings["turnstile"]): WorkspaceSettings => ({ ...asAdministrator, account: { ...asAdministrator.account, openSignUp: true }, turnstile });
 
-  it("gives administrators the Turnstile card after Email, whose switch sets up Turnstile, lifting the limits Who can join says", async () => {
+  it("gives administrators the Turnstile card after Invite by email, whose switch sets up Turnstile, lifting the limits Who can join says", async () => {
     serve(open(null));
     const { user } = showPage();
     const turnstile = await screen.findByRole("region", { name: "Turnstile" });
-    expect(following(screen.getByRole("region", { name: "Email" }), turnstile)).toBe(true);
+    expect(following(screen.getByRole("region", { name: "Invite by email" }), turnstile)).toBe(true);
     const openCard = screen.getByRole("region", { name: "Open" });
     expect(openCard).toHaveTextContent("Setting up Turnstile lifts these limits.");
 
@@ -2179,7 +2354,7 @@ describe("Check that people are people with Cloudflare Turnstile", () => {
     const check = await screen.findByTitle<HTMLIFrameElement>("Turnstile's check");
     act(() => void window.dispatchEvent(new MessageEvent("message", { data: { turnstileCheck: { token: "XXXX.DUMMY.TOKEN.XXXX" } }, origin: location.origin, source: check.contentWindow })));
     await user.click(await screen.findByRole("button", { name: "Done" }));
-    expect(turnstile).toHaveTextContent("Cloudflare Turnstile checks that whoever signs up, or asks Ember to email them a link to join or a code to reset a password, is a person.");
+    expect(turnstile).toHaveTextContent("Cloudflare Turnstile checks that whoever signs up, or asks Ember to email them a link to join or a code to reset a password or sign in, is a person.");
     expect(turnstileSwitch).toBeChecked();
     expect(openCard).toHaveTextContent("Cloudflare Turnstile checks that whoever signs up is a person.");
     expect(openCard).not.toHaveTextContent("in an hour");
@@ -2219,8 +2394,10 @@ describe("Ember AI", () => {
     webTools: [],
     instructions: "",
     promptTemplate: null,
+    welcomes: true,
     avatarUrl: EMBER_FLAME,
     avatar: false,
+    avatarResized: false,
   };
 
   const agentsCard = () => screen.queryByRole("region", { name: "Agents" });
@@ -2325,6 +2502,23 @@ describe("Outside AI", () => {
     expect(await card()).not.toHaveTextContent("/mcp");
   });
 
+  it("saves the sites it previews links to, saying so, and keeps them for the next time it's turned on", async () => {
+    serve({ ...asAdministrator, outsideAi: true });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    const { user } = showPage();
+    const outsideSwitch = within(await card()).getByRole("switch", { name: "Let AI apps connect to Ember" });
+
+    await user.type(screen.getByRole("textbox", { name: "Add a site" }), "www.example.com{Enter}");
+    await user.click(screen.getByRole("button", { name: "Save sites" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(CHANGES_SAVED);
+    expect(fetch).toHaveBeenCalledWith("/api/account/outside_ai/preview_sites", expect.objectContaining({ method: "PUT", body: JSON.stringify({ sites: ["example.com"] }) }));
+    await user.click(outsideSwitch);
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Sites to preview" })).not.toBeInTheDocument());
+    await user.click(outsideSwitch);
+    expect(await screen.findByRole("list", { name: "Sites to preview" })).toHaveTextContent("example.com");
+  });
+
   it("isn't shown to members", async () => {
     serve(asMember);
     showPage(asLinus);
@@ -2333,84 +2527,89 @@ describe("Outside AI", () => {
   });
 });
 
-describe("Set up huddles", () => {
-  showingSection("huddles-settings");
+describe("Set up hangs", () => {
+  showingSection("hangs-settings");
   /** A Realtime SFU app's keys, as an administrator copies them from Cloudflare's dashboard. */
   const APP = { appId: "2a95132c15732412d22c1476fa83f27a", appSecret: "66bcf64aa8907b9f9d90ac17746a77ce394c393b92b3916633dc02846e608ad4" };
-  /** The Huddles tab's card, by its title. */
-  const huddlesCard = () => within(screen.getByRole("region", { name: "Huddles" })).findByRole("region", { name: "Audio and video chat" });
-  /** The card under it, which says whether cameras may go on in a huddle, and after that, whether screens may be shared. */
-  const camerasCard = () => within(screen.getByRole("region", { name: "Huddles" })).queryByRole("region", { name: "Cameras" });
-  const screensRow = () => within(screen.getByRole("region", { name: "Huddles" })).queryByRole("region", { name: "Screen sharing" });
-  /** And the last, which says whether huddles have a relay. */
-  const relayCard = () => within(screen.getByRole("region", { name: "Huddles" })).queryByRole("region", { name: "Relay for strict networks" });
+  /** The Hangs tab's card, by its title. */
+  const hangsCard = () => within(screen.getByRole("region", { name: "Hangs" })).findByRole("region", { name: "Audio and video chat" });
+  /** The card under it, which says whether cameras may go on in a hang, and after that, whether screens may be shared. */
+  const camerasCard = () => within(screen.getByRole("region", { name: "Hangs" })).queryByRole("region", { name: "Cameras" });
+  const screensRow = () => within(screen.getByRole("region", { name: "Hangs" })).queryByRole("region", { name: "Screen sharing" });
+  /** The card after that, which says how sharp hangs' video is. */
+  const videoCard = () => within(screen.getByRole("region", { name: "Hangs" })).queryByRole("region", { name: "Video quality" });
+  /** And the last, which says whether hangs have a relay. */
+  const relayCard = () => within(screen.getByRole("region", { name: "Hangs" })).queryByRole("region", { name: "Relay for strict networks" });
   /** A TURN key's ID and its API token, as an administrator copies them from Cloudflare's dashboard. */
   const KEY = { keyId: "5b1e9a0c7d3f4e2a8b6c1d0e9f7a3b5c", apiToken: "9f3c5a7e1b2d4f6a8c0e2b4d6f8a1c3e5b7d9f0a2c4e6b8d0f1a3c5e7b9d2f4a" };
 
-  it("gives administrators the Huddles tab's card, whose switch sets up huddles with an SFU app's keys", async () => {
+  it("gives administrators the Hangs tab's card, whose switch sets up hangs with an SFU app's keys", async () => {
     const { user } = showPage();
-    const card = await huddlesCard();
-    expect(card).toHaveTextContent("Huddles let people in a room talk to each other live.");
-    const huddlesSwitch = within(card).getByRole("switch", { name: "Audio and video chat" });
-    expect(huddlesSwitch).not.toBeChecked();
-    // What people may do in a huddle waits for huddles, as their relay does.
+    const card = await hangsCard();
+    expect(card).toHaveTextContent("Hangs let people in a room talk to each other live.");
+    const hangsSwitch = within(card).getByRole("switch", { name: "Audio and video chat" });
+    expect(hangsSwitch).not.toBeChecked();
+    // What people may do in a hang waits for hangs, as their video quality and relay do.
     expect(camerasCard()).not.toBeInTheDocument();
+    expect(videoCard()).not.toBeInTheDocument();
     expect(relayCard()).not.toBeInTheDocument();
 
-    await user.click(huddlesSwitch);
-    const setup = await screen.findByRole("dialog", { name: "Set up huddles" });
+    await user.click(hangsSwitch);
+    const setup = await screen.findByRole("dialog", { name: "Set up hangs" });
     expect(within(setup).getByRole("link", { name: "Open Cloudflare's dashboard" })).toHaveAttribute("href", "https://dash.cloudflare.com/?to=/:account/realtime/sfu");
     await user.type(within(setup).getByRole("textbox", { name: "App ID" }), APP.appId);
     await user.type(within(setup).getByRole("textbox", { name: "App Secret" }), APP.appSecret);
     await user.click(within(setup).getByRole("button", { name: "Save" }));
     await user.click(await screen.findByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(card).toHaveTextContent(`Huddles run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
-    expect(huddlesSwitch).toBeChecked();
+    expect(card).toHaveTextContent(`Hangs run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
+    expect(hangsSwitch).toBeChecked();
     expect(fetch).toHaveBeenCalledWith("/api/account/huddles", expect.objectContaining({ method: "PUT", body: JSON.stringify(APP) }));
     expect(camerasCard()).toBeInTheDocument();
+    expect(videoCard()).toBeInTheDocument();
     expect(relayCard()).toBeInTheDocument();
 
     await user.click(within(card).getByRole("button", { name: "Change keys" }));
     expect(await screen.findByRole("textbox", { name: "App ID" })).toHaveValue(APP.appId);
-    expect(screen.getByText("Ember has an app's keys already. Give another app's to run huddles through it instead.")).toBeInTheDocument();
+    expect(screen.getByText("Ember has an app's keys already. Give another app's to run hangs through it instead.")).toBeInTheDocument();
   });
 
-  it("opens Cloudflare's dashboard at the account Ember is deployed to when the switch sets up huddles", async () => {
+  it("opens Cloudflare's dashboard at the account Ember is deployed to when the switch sets up hangs", async () => {
     serve({ ...asAdministrator, cloudflareAccountId: "0123456789abcdef0123456789abcdef" });
     const { user } = showPage();
-    await user.click(within(await huddlesCard()).getByRole("switch", { name: "Audio and video chat" }));
+    await user.click(within(await hangsCard()).getByRole("switch", { name: "Audio and video chat" }));
     expect(await screen.findByRole("link", { name: "Open Cloudflare's dashboard" })).toHaveAttribute(
       "href",
       "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/realtime/sfu",
     );
   });
 
-  it("turns huddles off once the administrator confirms", async () => {
+  it("turns hangs off once the administrator confirms", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const { user } = showPage();
-    const card = await huddlesCard();
-    expect(card).toHaveTextContent(`Huddles run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
+    const card = await hangsCard();
+    expect(card).toHaveTextContent(`Hangs run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
     await user.click(within(card).getByRole("switch", { name: "Audio and video chat" }));
     await waitFor(() => expect(within(card).queryByRole("button", { name: "Change keys" })).not.toBeInTheDocument());
     expect(within(card).getByRole("switch", { name: "Audio and video chat" })).not.toBeChecked();
     expect(within(card).getByRole("switch", { name: "Audio and video chat" })).toBeEnabled();
-    expect(card).toHaveTextContent("Huddles let people in a room talk to each other live.");
+    expect(card).toHaveTextContent("Hangs let people in a room talk to each other live.");
     expect(fetch).toHaveBeenCalledWith("/api/account/huddles", expect.objectContaining({ method: "DELETE" }));
     expect(camerasCard()).not.toBeInTheDocument();
+    expect(videoCard()).not.toBeInTheDocument();
     expect(relayCard()).not.toBeInTheDocument();
   });
 
-  it("gives administrators a relay card while huddles are on, whose switch sets up the relay with a TURN key", async () => {
+  it("gives administrators a relay card while hangs are on, whose switch sets up the relay with a TURN key", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     const { user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     const relay = relayCard()!;
-    expect(relay).toHaveTextContent("Some networks, like an office's or a hotel's, block the way huddles connect.");
+    expect(relay).toHaveTextContent("Some networks, like an office's or a hotel's, block the way hangs connect.");
     const relaySwitch = within(relay).getByRole("switch", { name: "Relay for strict networks" });
     expect(relaySwitch).not.toBeChecked();
-    // Last on the tab, under what people may do in a huddle.
+    // Last on the tab, under what people may do in a hang.
     expect(screensRow()!.compareDocumentPosition(relay) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
     await user.click(relaySwitch);
@@ -2421,11 +2620,11 @@ describe("Set up huddles", () => {
     await user.click(within(setup).getByRole("button", { name: "Save" }));
     await user.click(await screen.findByRole("button", { name: "Done" }));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(relay).toHaveTextContent(`People whose network blocks huddles connect through Cloudflare's TURN service, by the TURN key ${KEY.keyId} in your Cloudflare account.`);
+    expect(relay).toHaveTextContent(`People whose network blocks hangs connect through Cloudflare's TURN service, by the TURN key ${KEY.keyId} in your Cloudflare account.`);
     expect(relaySwitch).toBeChecked();
     expect(fetch).toHaveBeenCalledWith("/api/account/huddles/relay", expect.objectContaining({ method: "PUT", body: JSON.stringify(KEY) }));
-    // The app huddles run through is as it was.
-    expect(await huddlesCard()).toHaveTextContent(`Huddles run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
+    // The app hangs run through is as it was.
+    expect(await hangsCard()).toHaveTextContent(`Hangs run through the Realtime SFU app ${APP.appId} in your Cloudflare account.`);
 
     await user.click(within(relay).getByRole("button", { name: "Change key" }));
     expect(await screen.findByRole("textbox", { name: "TURN Token ID" })).toHaveValue(KEY.keyId);
@@ -2435,50 +2634,50 @@ describe("Set up huddles", () => {
   it("opens Cloudflare's dashboard at the account Ember is deployed to when the switch sets up the relay", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null }, cloudflareAccountId: "0123456789abcdef0123456789abcdef" });
     const { user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     await user.click(within(relayCard()!).getByRole("switch", { name: "Relay for strict networks" }));
     expect(await screen.findByRole("link", { name: "Open Cloudflare's dashboard" })).toHaveAttribute("href", "https://dash.cloudflare.com/0123456789abcdef0123456789abcdef/calls");
   });
 
-  it("takes the relay away once the administrator confirms, and leaves huddles on", async () => {
+  it("takes the relay away once the administrator confirms, and leaves hangs on", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: KEY.keyId } });
     vi.spyOn(window, "confirm").mockReturnValue(true);
     const { user } = showPage();
-    const card = await huddlesCard();
+    const card = await hangsCard();
     const relay = relayCard()!;
     expect(relay).toHaveTextContent(`by the TURN key ${KEY.keyId} in your Cloudflare account.`);
     await user.click(within(relay).getByRole("switch", { name: "Relay for strict networks" }));
     await waitFor(() => expect(within(relay).queryByRole("button", { name: "Change key" })).not.toBeInTheDocument());
     expect(within(relay).getByRole("switch", { name: "Relay for strict networks" })).not.toBeChecked();
     expect(within(relay).getByRole("switch", { name: "Relay for strict networks" })).toBeEnabled();
-    expect(relay).toHaveTextContent("Some networks, like an office's or a hotel's, block the way huddles connect.");
+    expect(relay).toHaveTextContent("Some networks, like an office's or a hotel's, block the way hangs connect.");
     expect(fetch).toHaveBeenCalledWith("/api/account/huddles/relay", expect.objectContaining({ method: "DELETE" }));
     expect(within(card).getByRole("switch", { name: "Audio and video chat" })).toBeChecked();
     expect(camerasCard()).toBeInTheDocument();
   });
 
-  it("keeps the relay's TURN key through a change of the app huddles run through", async () => {
+  it("keeps the relay's TURN key through a change of the app hangs run through", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: KEY.keyId } });
     const another = { appId: "f".repeat(32), appSecret: "0".repeat(64) };
     const { user } = showPage();
-    const card = await huddlesCard();
+    const card = await hangsCard();
     await user.click(within(card).getByRole("button", { name: "Change keys" }));
-    const setup = await screen.findByRole("dialog", { name: "Set up huddles" });
+    const setup = await screen.findByRole("dialog", { name: "Set up hangs" });
     await user.clear(within(setup).getByRole("textbox", { name: "App ID" }));
     await user.type(within(setup).getByRole("textbox", { name: "App ID" }), another.appId);
     await user.type(within(setup).getByRole("textbox", { name: "App Secret" }), another.appSecret);
     await user.click(within(setup).getByRole("button", { name: "Save" }));
     await user.click(await screen.findByRole("button", { name: "Done" }));
-    expect(card).toHaveTextContent(`Huddles run through the Realtime SFU app ${another.appId} in your Cloudflare account.`);
+    expect(card).toHaveTextContent(`Hangs run through the Realtime SFU app ${another.appId} in your Cloudflare account.`);
     expect(relayCard()).toHaveTextContent(`by the TURN key ${KEY.keyId} in your Cloudflare account.`);
   });
 
-  it("gives administrators a Cameras card under it while huddles are on, whose switch keeps huddles to voices, saved at once with no notice", async () => {
+  it("gives administrators a Cameras card under it while hangs are on, whose switch keeps hangs to voices, saved at once with no notice", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     const { onAccountChanged, user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     const cameras = camerasCard()!;
-    expect(cameras).toHaveTextContent("People can turn their camera on in a huddle.");
+    expect(cameras).toHaveTextContent("People can turn their camera on in a hang.");
     const camerasSwitch = within(cameras).getByRole("switch", { name: "Cameras" });
     expect(camerasSwitch).toBeChecked();
 
@@ -2495,7 +2694,7 @@ describe("Set up huddles", () => {
   it("follows the workspace socket, for a Cameras switch moved in another tab", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     showPage();
-    await huddlesCard();
+    await hangsCard();
     const camerasSwitch = within(camerasCard()!).getByRole("switch", { name: "Cameras" });
     act(() => workspaceSays({ ...asAdministrator.account, huddleCameras: false }));
     expect(camerasSwitch).not.toBeChecked();
@@ -2504,11 +2703,11 @@ describe("Set up huddles", () => {
   it("has Screen sharing under Cameras in that card, whose switch keeps people from sharing their screens, saved at once with no notice, and follows the workspace socket", async () => {
     serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
     const { onAccountChanged, user } = showPage();
-    await huddlesCard();
+    await hangsCard();
     const screens = screensRow()!;
     expect(camerasCard()!.compareDocumentPosition(screens) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screens.parentElement).toBe(camerasCard()!.parentElement);
-    expect(screens).toHaveTextContent("People can share their screen in a huddle, from a computer.");
+    expect(screens).toHaveTextContent("People can share their screen in a hang, from a computer.");
     const screensSwitch = within(screens).getByRole("switch", { name: "Screen sharing" });
     expect(screensSwitch).toBeChecked();
 
@@ -2527,9 +2726,34 @@ describe("Set up huddles", () => {
     expect(screensSwitch).not.toBeChecked();
   });
 
+  it("has a Video quality card between that card and the relay's, whose choice is saved at once with no notice, and follows the workspace socket", async () => {
+    serve({ ...asAdministrator, huddles: { appId: APP.appId, relayKeyId: null } });
+    const { onAccountChanged, user } = showPage();
+    await hangsCard();
+    const video = videoCard()!;
+    const quality = (name: string) => within(video).getByRole("radio", { name });
+    expect(camerasCard()!.parentElement!.compareDocumentPosition(video) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(video.compareDocumentPosition(relayCard()!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(video).toHaveTextContent("How sharp cameras and shared screens look in hangs.");
+    expect(quality("HD")).toBeChecked();
+
+    await user.click(quality("Full HD"));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, huddleVideo: "full-hd" }));
+    await waitFor(() => expect(quality("Full HD")).toBeEnabled());
+    expect(quality("Full HD")).toBeChecked();
+    await user.click(quality("Standard"));
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, huddleVideo: "standard" }));
+    expect(saved()).toEqual([{ huddleVideo: "full-hd" }, { huddleVideo: "standard" }]);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // Chosen in another tab.
+    act(() => workspaceSays({ ...asAdministrator.account, huddleVideo: "hd" }));
+    expect(quality("HD")).toBeChecked();
+  });
+
   it("keeps the card out of Rooms and permissions, where it was", async () => {
     showPage();
-    await huddlesCard();
+    await hangsCard();
     act(() => navigate(workspaceSectionPath("channel-settings")));
     const rooms = screen.getByRole("region", { name: "Room order and permissions" });
     expect(within(rooms).getByRole("list", { name: "Room order" })).toBeInTheDocument();
@@ -2537,13 +2761,14 @@ describe("Set up huddles", () => {
     expect(screen.queryByRole("region", { name: "Audio and video chat" })).not.toBeInTheDocument();
   });
 
-  it("tells members that administrators manage huddles, with no card", async () => {
+  it("tells members that administrators manage hangs, with no card", async () => {
     serve(asMember);
     showPage(asLinus);
-    expect(await screen.findByText("Community admins manage huddles.")).toBeInTheDocument();
+    expect(await screen.findByText("Community admins manage hangs.")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Audio and video chat" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Cameras" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Screen sharing" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Video quality" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Relay for strict networks" })).not.toBeInTheDocument();
   });
 });
@@ -2553,12 +2778,12 @@ describe("Invite people by email", () => {
 
   const following = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
-  it("gives administrators Invite by email between Who can join and Email, with the invitations waiting, which it adds to", async () => {
+  it("gives administrators Invite by email between Who can join and Turnstile, with the invitations waiting, which it adds to", async () => {
     serve({ ...asAdministrator, invitations: [invitationTo("ann@example.com")] });
     const { user } = showPage();
     const invite = await screen.findByRole("region", { name: "Invite by email" });
     expect(following(screen.getByRole("region", { name: "Who can join" }), invite)).toBe(true);
-    expect(following(invite, screen.getByRole("region", { name: "Email" }))).toBe(true);
+    expect(following(invite, screen.getByRole("region", { name: "Turnstile" }))).toBe(true);
     expect(within(invite).getByRole("region", { name: "Pending invitations" })).toHaveTextContent("ann@example.com");
 
     // Without a From address, Ember can't email them.
@@ -2573,16 +2798,21 @@ describe("Invite people by email", () => {
     showPage();
     const invite = await screen.findByRole("region", { name: "Invite by email" });
     expect(within(invite).getByRole("button", { name: "Send invitations" })).toBeInTheDocument();
-    expect(within(invite).queryByRole("button", { name: "Set up email" })).not.toBeInTheDocument();
+    expect(within(invite).queryByRole("link", { name: "Set up email" })).not.toBeInTheDocument();
   });
 
-  it("sets up email from Invite by email, which then emails invitations", async () => {
+  it("links to the Email tab from Invite by email, after which it emails invitations", async () => {
     serve({ ...asAdministrator, email: { provider: "resend", resendKey: "secret", cloudflare: true, from: null } });
     const { user } = showPage();
     const invite = await screen.findByRole("region", { name: "Invite by email" });
-    await user.click(within(invite).getByRole("button", { name: "Set up email" }));
-    await user.type(await screen.findByRole("textbox", { name: "From" }), "Ember <ember@example.com>{Enter}");
-    await user.click(await screen.findByRole("button", { name: "Done" }));
+    await user.click(within(invite).getByRole("link", { name: "Set up email" }));
+    expect(location.hash).toBe("#email-settings");
+    const emailPanel = screen.getByRole("region", { name: "Email" });
+    await user.type(within(emailPanel).getByRole("textbox", { name: "From" }), "Ember <ember@example.com>");
+    await user.click(within(emailPanel).getByRole("button", { name: "Save changes" }));
+    await screen.findByText(CHANGES_SAVED);
+
+    act(() => navigate(workspaceSectionPath("membership-settings")));
     expect(within(invite).getByRole("button", { name: "Send invitations" })).toBeInTheDocument();
   });
 
@@ -2659,6 +2889,41 @@ describe("Create an open room", () => {
     expect(newRoom).toHaveAttribute("href", "/rooms/opens/new");
     await user.click(newRoom);
     expect(location.pathname).toBe("/rooms/opens/new");
+  });
+});
+
+describe("Only administrators use @channel, @here and @everyone (settings)", () => {
+  const roomsSection = () => screen.getByRole("region", { name: "Room order and permissions" });
+  showingSection("channel-settings");
+
+  it("gives administrators a crowned switch for each under Must be admin to create new rooms, each saved at once on its own", async () => {
+    const { onAccountChanged, user } = showPage();
+    const channel = await screen.findByRole("switch", { name: "Must be admin to use @channel and @here" });
+    const everyone = screen.getByRole("switch", { name: "Must be admin to use @everyone" });
+    expect(within(roomsSection()).getAllByRole("switch").map((control) => control.getAttribute("aria-label"))).toEqual([
+      "Must be admin to create new rooms",
+      "Must be admin to use @channel and @here",
+      "Must be admin to use @everyone",
+    ]);
+    for (const control of [channel, everyone]) {
+      expect(control.parentElement!.querySelector("svg")).toHaveClass("iconoir-crown");
+      expect(control).not.toBeChecked();
+    }
+
+    await user.click(channel);
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, restrictChannelMentions: true }));
+    await user.click(everyone);
+    await waitFor(() => expect(onAccountChanged).toHaveBeenLastCalledWith({ ...asAdministrator.account, restrictChannelMentions: true, restrictEveryoneMention: true }));
+    expect(saved()).toEqual([{ settings: { restrictChannelMentions: true } }, { settings: { restrictEveryoneMention: true } }]);
+    expect([channel, everyone].map((control) => control.getAttribute("aria-checked"))).toEqual(["true", "true"]);
+  });
+
+  it("follows the workspace socket, for a switch moved in another tab", async () => {
+    showPage();
+    const everyone = await screen.findByRole("switch", { name: "Must be admin to use @everyone" });
+    act(() => workspaceSays({ ...asAdministrator.account, restrictEveryoneMention: true }));
+    expect(everyone).toBeChecked();
+    expect(screen.getByRole("switch", { name: "Must be admin to use @channel and @here" })).not.toBeChecked();
   });
 });
 
@@ -2797,7 +3062,7 @@ describe("Shared room order", () => {
     await user.click(button("Save order"));
     await waitFor(() => expect(status()).toHaveTextContent("Room order saved for everyone."));
     expect(sentOrders()).toEqual([["PUT", { roomIds: ["secret", "random", "general"] }]]);
-    expect(onSharedOrderSaved).toHaveBeenCalledExactlyOnceWith(["secret", "random", "general"]);
+    expect(onSharedOrderSaved).toHaveBeenCalledExactlyOnceWith({ sharedOrder: ["secret", "random", "general"], sections: [] });
     expect(ordered()).toEqual(["Design", "random", "general"]);
     expect(button("Save order")).toBeDisabled();
     expect(button("Cancel")).toBeDisabled();
@@ -2827,7 +3092,7 @@ describe("Shared room order", () => {
     altArrow("random", "ArrowUp");
     expect(ordered()).toEqual(["general", "Design", "random"]);
 
-    await act(async () => answer(Response.json({ sharedOrder: ["general", "secret", "random"] })));
+    await act(async () => answer(Response.json({ sharedOrder: ["general", "secret", "random"], sections: [] })));
     expect(status()).toHaveTextContent("Room order saved for everyone.");
     expect(sentOrders()).toHaveLength(1);
   });
@@ -2921,7 +3186,7 @@ describe("Shared room order", () => {
     it("saves the order staged before going on, staying, saying so, while it can't be saved", async () => {
       let answers = 0;
       serve(asAdministrator, {
-        ordered: () => (answers++ === 0 ? Response.json({ error: "Something went wrong" }, { status: 500 }) : Response.json({ sharedOrder: ["general", "secret", "random"] })),
+        ordered: () => (answers++ === 0 ? Response.json({ error: "Something went wrong" }, { status: 500 }) : Response.json({ sharedOrder: ["general", "secret", "random"], sections: [] })),
       });
       const { onSharedOrderSaved, user } = showPage();
       await screen.findByRole("list", { name: "Room order" });
@@ -2938,7 +3203,7 @@ describe("Shared room order", () => {
         ["PUT", { roomIds: ["general", "secret", "random"] }],
         ["PUT", { roomIds: ["general", "secret", "random"] }],
       ]);
-      expect(onSharedOrderSaved).toHaveBeenCalledExactlyOnceWith(["general", "secret", "random"]);
+      expect(onSharedOrderSaved).toHaveBeenCalledExactlyOnceWith({ sharedOrder: ["general", "secret", "random"], sections: [] });
       await waitFor(() => expect(asking()).not.toBeInTheDocument());
     });
 
@@ -2954,7 +3219,7 @@ describe("Shared room order", () => {
       expect(button("Saving…")).toBeDisabled();
       expect(location.pathname).toBe(WORKSPACE_SETTINGS_PATH);
 
-      await act(async () => answer(Response.json({ sharedOrder: ["general", "secret", "random"] })));
+      await act(async () => answer(Response.json({ sharedOrder: ["general", "secret", "random"], sections: [] })));
       await waitFor(() => expect(location.pathname).toBe("/rooms/opens/random/edit"));
       expect(sentOrders()).toHaveLength(1);
     });
@@ -3080,6 +3345,262 @@ describe("Shared room order", () => {
       fireEvent.touchEnd(window);
       expect(status()).toHaveTextContent("Unsaved room order.");
     });
+  });
+});
+
+describe("Sidebar sections in Rooms and permissions", () => {
+  showingSection("channel-settings");
+  const engineering = { id: "s1", name: "Engineering" };
+  const sales = { id: "s2", name: "Sales" };
+  /** Ada's sections: Engineering with random and general, then Sales, with none of her rooms. */
+  const sections = [
+    { ...engineering, roomIds: ["random", "general"] },
+    { ...sales, roomIds: [] },
+  ];
+  const orderList = () => screen.getByRole("list", { name: "Room order" });
+  const orderRows = () => within(orderList()).getAllByRole("listitem");
+  /** What a row is for: a room, by the name of its link to the room's settings, or a section, as § and its name. */
+  const rowOf = (row: HTMLElement) => {
+    const link = within(row).queryByRole("link");
+    return link ? link.getAttribute("aria-label")!.replace("Settings for ", "") : `§ ${row.textContent!.replace(/(No rooms|\d+ rooms?)$/, "")}`;
+  };
+  const rows = () => orderRows().map(rowOf);
+  const orderRow = (name: string) => orderRows().find((row) => rowOf(row) === name)!;
+  const button = (name: string) => screen.getByRole("button", { name });
+  const status = () => within(screen.getByRole("region", { name: "Room order and permissions" })).getByRole("status");
+  const altArrow = (name: string, key: "ArrowUp" | "ArrowDown") => fireEvent.keyDown(orderRow(name), { key, altKey: true });
+  const sent = (method: string, path: RegExp) =>
+    vi
+      .mocked(fetch)
+      .mock.calls.filter(([input, init]) => init?.method === method && path.test(String(input)))
+      .map(([input, init]) => [String(input), init?.body === undefined ? undefined : JSON.parse(String(init.body))]);
+
+  async function showSections(me = asAda) {
+    const shown = showPage(me);
+    await screen.findByRole("list", { name: "Room order" });
+    act(() => sidebarSays(adasRooms, [], sections));
+    return shown;
+  }
+
+  it("lists each section's heading after the rooms in none, saying how many rooms it has, with its rooms set in under it", async () => {
+    await showSections();
+    expect(rows()).toEqual(["Design", "§ Engineering", "general", "random", "§ Sales"]);
+    const heading = orderRow("§ Engineering");
+    expect(heading).toHaveAccessibleName("Engineering");
+    expect(heading).toHaveTextContent("2 rooms");
+    expect(orderRow("§ Sales")).toHaveTextContent("No rooms");
+    expect(heading).toHaveAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
+    for (const name of ["Move Engineering", "Rename Engineering", "Delete Engineering"]) expect(within(heading).getByRole("button", { name })).toBeInTheDocument();
+    const help = "Drag a room to reorder your community sidebar, or into a section. Click a room to set its permissions.";
+    expect(screen.getByText(help)).toBeInTheDocument();
+    expect(orderRow("general")).toHaveClass("pl-8");
+    expect(orderRow("general")).toHaveAccessibleDescription(`Engineering ${help}`);
+    expect(orderRow("Design")).toHaveClass("pl-1");
+    expect(orderRow("Design")).toHaveAccessibleDescription(help);
+  });
+
+  it("moves a room into a section and out with Alt and an arrow, and a section past another with its rooms, saving them all with Save order", async () => {
+    const { onSharedOrderSaved, user } = await showSections();
+    altArrow("Design", "ArrowDown");
+    expect(rows()).toEqual(["§ Engineering", "Design", "general", "random", "§ Sales"]);
+    expect(orderRow("Design")).toHaveFocus();
+    expect(orderRow("§ Engineering")).toHaveTextContent("3 rooms");
+    altArrow("random", "ArrowDown");
+    expect(rows()).toEqual(["§ Engineering", "Design", "general", "§ Sales", "random"]);
+
+    orderRow("§ Engineering").focus();
+    altArrow("§ Engineering", "ArrowDown");
+    expect(rows()).toEqual(["§ Sales", "random", "§ Engineering", "Design", "general"]);
+    expect(orderRow("§ Engineering")).toHaveFocus();
+    expect(status()).toHaveTextContent("Unsaved room order. Save to apply it to everyone.");
+    // Not past the last section, nor above the rooms in none.
+    altArrow("§ Engineering", "ArrowDown");
+    altArrow("§ Sales", "ArrowUp");
+    expect(rows()).toEqual(["§ Sales", "random", "§ Engineering", "Design", "general"]);
+
+    const saved = {
+      sharedOrder: ["random", "secret", "general"],
+      sections: [
+        { ...sales, roomIds: ["random"] },
+        { ...engineering, roomIds: ["secret", "general"] },
+      ],
+    };
+    serve(asAdministrator, { ordered: () => Response.json(saved) });
+    await user.click(button("Save order"));
+    await waitFor(() => expect(status()).toHaveTextContent("Room order saved for everyone."));
+    expect(sent("PUT", /room_order$/)).toEqual([
+      [
+        "/api/account/room_order",
+        {
+          roomIds: ["random", "secret", "general"],
+          sections: [
+            { id: "s2", roomIds: ["random"] },
+            { id: "s1", roomIds: ["secret", "general"] },
+          ],
+        },
+      ],
+    ]);
+    expect(onSharedOrderSaved).toHaveBeenCalledExactlyOnceWith(saved);
+    expect(rows()).toEqual(["§ Sales", "random", "§ Engineering", "Design", "general"]);
+    expect(button("Save order")).toBeDisabled();
+  });
+
+  it("keeps a room moved into a section deleted meanwhile where it's saved, and the sections made meanwhile, last", async () => {
+    await showSections();
+    altArrow("Design", "ArrowDown");
+    act(() => sidebarSays(adasRooms, [], [{ ...sales, roomIds: [] }, { id: "s3", name: "Design work", roomIds: ["secret"] }]));
+    expect(rows()).toEqual(["general", "random", "§ Sales", "§ Design work", "Design"]);
+  });
+
+  describe("dragged", () => {
+    // jsdom lays nothing out, so each row is 52px tall, in the order the list draws them.
+    function layOutRows() {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+        if (!this.dataset.roomId) return DOMRect.fromRect({ x: 0, y: -1000, width: 600, height: 3000 });
+        return DOMRect.fromRect({ x: 0, y: Array.prototype.indexOf.call(this.parentElement!.children, this) * 52, width: 600, height: 52 });
+      });
+    }
+    const grip = (name: string) => within(orderRow(name)).getByRole("button", { name: `Move ${name.replace("§ ", "")}` });
+    const pressGrip = (name: string) =>
+      fireEvent.pointerDown(grip(name), { pointerType: "mouse", button: 0, clientX: 20, clientY: orderRows().indexOf(orderRow(name)) * 52 + 26 });
+    const dragTo = (clientY: number) => fireEvent.pointerMove(window, { pointerType: "mouse", clientX: 20, clientY });
+
+    it("moves a section by its grip, its rooms folded under it as it goes, past another once it's past that one's middle", async () => {
+      await showSections();
+      layOutRows();
+      pressGrip("§ Engineering");
+      expect(status()).toHaveTextContent("Moving Engineering. Release to place, or press Escape to cancel.");
+      expect(rows()).toEqual(["Design", "§ Engineering", "§ Sales"]);
+      expect(orderRow("§ Engineering")).toHaveClass("bg-hover");
+      // Sales is drawn from 104px to 156px.
+      dragTo(125);
+      expect(rows()).toEqual(["Design", "§ Engineering", "§ Sales"]);
+      dragTo(135);
+      expect(rows()).toEqual(["Design", "§ Sales", "§ Engineering"]);
+      fireEvent.pointerUp(window);
+      expect(rows()).toEqual(["Design", "§ Sales", "§ Engineering", "general", "random"]);
+      expect(orderRow("§ Engineering")).toHaveFocus();
+    });
+
+    it("lets go of a section deleted while its heading is dragged, its rooms left in none", async () => {
+      await showSections();
+      layOutRows();
+      pressGrip("§ Engineering");
+      expect(rows()).toEqual(["Design", "§ Engineering", "§ Sales"]);
+      // Deleted in another tab, as the sidebar hears.
+      act(() => sidebarSays(adasRooms, [], [{ ...sales, roomIds: [] }]));
+      expect(rows()).toEqual(["Design", "general", "random", "§ Sales"]);
+      dragTo(170);
+      fireEvent.pointerUp(window);
+      expect(status()).toHaveTextContent("Section move canceled. It was deleted.");
+      expect(rows()).toEqual(["Design", "general", "random", "§ Sales"]);
+      expect(button("Save order")).toBeDisabled();
+    });
+
+    it("drags a room into a section, under its heading, or out of every section, above the first", async () => {
+      await showSections();
+      layOutRows();
+      pressGrip("Design");
+      // Past Engineering's heading and general.
+      dragTo(2 * 52 + 30);
+      fireEvent.pointerUp(window);
+      expect(rows()).toEqual(["§ Engineering", "general", "Design", "random", "§ Sales"]);
+      pressGrip("random");
+      dragTo(10);
+      fireEvent.pointerUp(window);
+      expect(rows()).toEqual(["random", "§ Engineering", "general", "Design", "§ Sales"]);
+    });
+
+    it("drops a room where it's dragged without undoing what others changed meanwhile", async () => {
+      await showSections();
+      layOutRows();
+      pressGrip("Design");
+      dragTo(2 * 52 + 30);
+      // Someone puts random in Sales from its settings as Design is dragged.
+      act(() => sidebarSays(adasRooms, [], [{ ...engineering, roomIds: ["general"] }, { ...sales, roomIds: ["random"] }]));
+      fireEvent.pointerUp(window);
+      expect(rows()).toEqual(["§ Engineering", "general", "Design", "§ Sales", "random"]);
+    });
+  });
+
+  it("renames a section in its dialog, saying why a name is refused", async () => {
+    const { onSectionsChanged, user } = await showSections();
+    serve(asAdministrator, { sectioned: () => Response.json({ error: "There's a section with that name already" }, { status: 409 }) });
+    await user.click(within(orderRow("§ Engineering")).getByRole("button", { name: "Rename Engineering" }));
+    const dialog = screen.getByRole("dialog", { name: "Rename section" });
+    const name = within(dialog).getByRole("textbox", { name: "Section name" });
+    expect(name).toHaveValue("Engineering");
+    expect(name).toHaveAttribute("maxlength", "100");
+    // Nothing to rename until the name changes.
+    expect(within(dialog).getByRole("button", { name: "Rename" })).toBeDisabled();
+    await user.clear(name);
+    await user.type(name, "Sales");
+    await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("There's a section with that name already");
+    expect(name).toHaveAttribute("aria-invalid", "true");
+    expect(onSectionsChanged).not.toHaveBeenCalled();
+
+    serve(asAdministrator);
+    await user.clear(name);
+    await user.type(name, "Software engineering");
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Rename" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(sent("PATCH", /sections/)).toEqual([
+      ["/api/account/sections/s1", { name: "Sales" }],
+      ["/api/account/sections/s1", { name: "Software engineering" }],
+    ]);
+    expect(onSectionsChanged).toHaveBeenCalledOnce();
+  });
+
+  it("deletes a section once that's confirmed, its rooms staying, in none", async () => {
+    const { onSectionsChanged, user } = await showSections();
+    const confirmed = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const remove = () => within(orderRow("§ Engineering")).getByRole("button", { name: "Delete Engineering" });
+    await user.click(remove());
+    expect(confirmed).toHaveBeenCalledExactlyOnceWith("Are you sure you want to delete this section? Its rooms stay, in no section.");
+    expect(sent("DELETE", /sections/)).toEqual([]);
+
+    confirmed.mockReturnValue(true);
+    let loaded = () => {};
+    onSectionsChanged.mockImplementation(() => new Promise<void>((resolve) => (loaded = resolve)));
+    await user.click(remove());
+    await waitFor(() => expect(onSectionsChanged).toHaveBeenCalledOnce());
+    expect(sent("DELETE", /sections/)).toEqual([["/api/account/sections/s1", undefined]]);
+    // Until the sidebar has loaded without it.
+    expect(remove()).toBeDisabled();
+    act(() => sidebarSays(adasRooms, [], [{ ...sales, roomIds: [] }]));
+    await act(async () => loaded());
+    expect(rows()).toEqual(["Design", "general", "random", "§ Sales"]);
+  });
+
+  it("takes a section deleted elsewhere as deleted", async () => {
+    const { onSectionsChanged, onFailed, user } = await showSections();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    serve(asAdministrator, { sectioned: () => Response.json({ error: "Section not found" }, { status: 404 }) });
+    await user.click(within(orderRow("§ Sales")).getByRole("button", { name: "Delete Sales" }));
+    await waitFor(() => expect(onSectionsChanged).toHaveBeenCalledOnce());
+    expect(onFailed).not.toHaveBeenCalled();
+  });
+
+  it("makes a section from New section, beside New room, which only administrators have", async () => {
+    const { onSectionsChanged, user } = await showSections();
+    await user.click(button("New section"));
+    const dialog = screen.getByRole("dialog", { name: "New section" });
+    const name = within(dialog).getByRole("textbox", { name: "Section name" });
+    expect(name).toHaveAttribute("placeholder", "Such as Software engineering");
+    expect(within(dialog).getByRole("button", { name: "Create section" })).toBeDisabled();
+    await user.type(name, "Design work");
+    await user.click(within(dialog).getByRole("button", { name: "Create section" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(sent("POST", /sections$/)).toEqual([["/api/account/sections", { name: "Design work" }]]);
+    expect(onSectionsChanged).toHaveBeenCalledOnce();
+    cleanup();
+
+    serve(asMember);
+    showPage(asLinus);
+    expect(await screen.findByText("Community admins manage room order and permissions.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New section" })).not.toBeInTheDocument();
   });
 });
 

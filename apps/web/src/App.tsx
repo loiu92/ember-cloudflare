@@ -23,13 +23,16 @@ import { OutsideConnectPage } from "@/components/outside-connect-page";
 import { PasswordResetPage } from "@/components/password-reset-page";
 import { SetupPage } from "@/components/setup-page";
 import { SignInPage } from "@/components/sign-in-page";
+import { TitleBar } from "@/components/title-bar";
 import { TransferPage } from "@/components/transfer-page";
 import { WelcomePage } from "@/components/welcome-page";
 import { ACCOUNT_DELETED } from "@/components/workspace/delete-account";
+import { NotificationOffer } from "@/components/workspace/notification-bell";
 import { Workspace, loadPageAhead } from "@/components/workspace/workspace";
 import { AccountContext } from "@/hooks/use-account";
 import { useAccountLogo } from "@/hooks/use-account-logo";
 import { useCustomStyles } from "@/hooks/use-custom-styles";
+import { HostContext } from "@/hooks/use-host";
 import { PushProvider } from "@/hooks/use-push";
 import { openRoomSocketAhead } from "@/hooks/use-room";
 import { joinCodeFromPath, navigate, useIsAt, useJoinRoute } from "@/hooks/use-route";
@@ -38,9 +41,11 @@ import { deleteAccount, dropWorkspacePreloads, fetchBootstrap, forgetStoredSessi
 import { followAppearance } from "@/lib/appearance";
 import { moveTo, movesTo } from "@/lib/custom-domain";
 import { replaceInstallPromptsFor } from "@/lib/install-prompt";
-import { loadPage } from "@/lib/page";
+import { loadPage, reloadPage } from "@/lib/page";
 import { unsubscribeFromPush } from "@/lib/push";
 import { forgetReturnPath, rememberThisPage, takeReturnPath } from "@/lib/return-path";
+import { shownTheme, useTheme } from "@/lib/theme";
+import { isOutOfDate } from "@/lib/updates";
 
 const MAX_RETRY_MS = 15_000;
 /** Where the Set up Ember page is. */
@@ -54,6 +59,10 @@ const isSameAccount = (a: Account, b: Account) =>
   a.hideTranslationButtons === b.hideTranslationButtons &&
   a.customStyles === b.customStyles &&
   a.restrictRoomCreation === b.restrictRoomCreation &&
+  a.restrictChannelMentions === b.restrictChannelMentions &&
+  a.restrictEveryoneMention === b.restrictEveryoneMention &&
+  a.warnBeforeNotifying === b.warnBeforeNotifying &&
+  a.joinMessages === b.joinMessages &&
   a.logo === b.logo &&
   a.customDomain === b.customDomain &&
   a.joinLink === b.joinLink &&
@@ -68,7 +77,9 @@ const isSameAccount = (a: Account, b: Account) =>
   NAVIGATION_SLOTS.every((slot) => a.navigationIcons[slot] === b.navigationIcons[slot]) &&
   a.huddles === b.huddles &&
   a.huddleCameras === b.huddleCameras &&
-  a.huddleScreens === b.huddleScreens;
+  a.huddleScreens === b.huddleScreens &&
+  a.huddleVideo === b.huddleVideo &&
+  a.theme === b.theme;
 
 export function App() {
   // Undefined until the server says whether Ember is set up.
@@ -93,6 +104,8 @@ export function App() {
   // And has the workspace's custom CSS and logo, once they're known, which is before any page shows.
   useCustomStyles(workspace?.account.customStyles ?? "", me?.administrator === true);
   useAccountLogo(workspace?.account.logo ?? null);
+  // And its theme, or the one they chose, where until then the page shows the one this browser last did.
+  useTheme(workspace && shownTheme(me, workspace.account));
 
   useEffect(() => {
     forgetStoredSession();
@@ -146,10 +159,15 @@ export function App() {
     };
   }, []);
 
-  const signedIn = useCallback((user: Me) => {
-    if (location.pathname === SIGN_IN_PATH) navigate(takeReturnPath() ?? "/", { replace: true });
+  // Someone who signs in or joins goes on to `path`, or stays at this address for null. A page left open since
+  // before Ember was updated, as the sign-in page can be, starts there afresh, since the update took away the
+  // files the workspace has yet to load.
+  const enter = useCallback(async (user: Me, path: string | null) => {
+    if (await isOutOfDate()) return path === null ? reloadPage() : loadPage(path);
+    if (path !== null) navigate(path, { replace: true });
     setMe(user);
   }, []);
+  const signedIn = useCallback((user: Me) => void enter(user, location.pathname === SIGN_IN_PATH ? (takeReturnPath() ?? "/") : null), [enter]);
   // The session ended, or another tab signed this browser in as someone else. Signing in again starts
   // afresh, and comes back to this page.
   const sessionChanged = useCallback((user: Me | null) => {
@@ -195,19 +213,20 @@ export function App() {
     );
   }, []);
   // Someone who joins goes home, signed in.
-  const joined = useCallback((user: Me) => {
-    navigate("/", { replace: true });
-    setMe(user);
-  }, []);
+  const joined = useCallback((user: Me) => void enter(user, "/"), [enter]);
   // Someone welcomed goes on to the page they signed in from, as its address says.
-  const welcomed = useCallback((user: Me) => {
-    navigate(pageAfterWelcome(location.search, location.origin), { replace: true });
-    setMe(user);
-  }, []);
+  const welcomed = useCallback((user: Me) => void enter(user, pageAfterWelcome(location.search, location.origin)), [enter]);
   const setUp = useCallback(({ user }: NewWorkspace) => {
     setMe(user);
     setWorkspace((workspace) => workspace && { ...workspace, setup: "complete" });
   }, []);
+  const emailConfiguredChanged = useCallback(
+    (emailConfigured: boolean) =>
+      setWorkspace((workspace) =>
+        workspace && workspace.passwordResetCodes !== emailConfigured ? { ...workspace, passwordResetCodes: emailConfigured } : workspace,
+      ),
+    [],
+  );
   // Every page shows the workspace as its settings last loaded or saved it, or the workspace socket last
   // said it is, which it says again each time it connects.
   const accountChanged = useCallback(
@@ -215,12 +234,27 @@ export function App() {
     [],
   );
 
-  // Not flashing yet, so a flash the last page left shows on this one once it's known.
-  if (workspace === undefined) return <main aria-busy="true" className="min-h-dvh bg-surface" />;
+  // Not flashing yet, so a flash the last page left shows on this one once it's known. Its title bar
+  // moves the desktop app's window while Ember can't yet be reached.
+  if (workspace === undefined)
+    return (
+      <>
+        <TitleBar />
+        <main aria-busy="true" data-frame className="relative min-h-dvh bg-surface" />
+      </>
+    );
   // A sign-in link signs in whoever opens it, even someone signed in as someone else.
   const showsWorkspace = workspace.setup === "complete" && me !== null && !atSignIn && !atPasswordReset && !atTransfer && !atOutsideConnect && !atWelcome;
   const page = () => {
-    if (workspace.setup === "pending") return <SetupPage placeholders={workspace.setupPlaceholders} access={workspace.setupAccess} onSetUp={setUp} />;
+    if (workspace.setup === "pending")
+      return (
+        <SetupPage
+          placeholders={workspace.setupPlaceholders}
+          access={workspace.setupAccess}
+          onSetUp={setUp}
+          onEmailConfigured={() => emailConfiguredChanged(true)}
+        />
+      );
     if (atTransfer) return <TransferPage />;
     // An AI app's request to connect is answered on a page of its own, by someone signed in: anyone else signs in first, and comes back to it.
     if (atOutsideConnect && me !== null) return <OutsideConnectPage me={me} workspace={workspace} />;
@@ -230,9 +264,12 @@ export function App() {
     if (showsWorkspace)
       return (
         <PushProvider key={me.id} vapidPublicKey={workspace.vapidPublicKey} platform={workspace.platform}>
+          <NotificationOffer vapidPublicKey={workspace.vapidPublicKey} />
           <Workspace
             me={me}
             workspaceName={workspace.account.name}
+            emailConfigured={workspace.passwordResetCodes}
+            onEmailConfiguredChanged={emailConfiguredChanged}
             onAccountChanged={accountChanged}
             onSignOut={signOutHere}
             onDeleteAccount={deleteAccountHere}
@@ -248,10 +285,12 @@ export function App() {
   };
   // Keyed by who's signed in, so whoever signs in, or in another tab, doesn't see the last page's flash.
   return (
-    <AccountContext value={workspace.account}>
-      <FlashProvider key={showsWorkspace ? me.id : "signed out"} workspace={showsWorkspace}>
-        {page()}
-      </FlashProvider>
-    </AccountContext>
+    <HostContext value={workspace.host}>
+      <AccountContext value={workspace.account}>
+        <FlashProvider key={showsWorkspace ? me.id : "signed out"} workspace={showsWorkspace}>
+          {page()}
+        </FlashProvider>
+      </AccountContext>
+    </HostContext>
   );
 }

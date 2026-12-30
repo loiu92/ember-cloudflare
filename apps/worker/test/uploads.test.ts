@@ -1,4 +1,16 @@
-import { CloseCode, FILE_TOO_LARGE, MAX_FILE_SIZE, MAX_PREVIEW_SIZE, uploadPartPath, uploadPreviewPath, type RoomId, type Upload } from "@ember/protocol";
+import {
+  CloseCode,
+  DURATION_REFUSED,
+  FILE_TOO_LARGE,
+  MAX_FILE_SIZE,
+  MAX_PREVIEW_SIZE,
+  uploadPartPath,
+  uploadPreviewPath,
+  WAVEFORM_LENGTH,
+  WAVEFORM_REFUSED,
+  type RoomId,
+  type Upload,
+} from "@ember/protocol";
 import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
@@ -6,6 +18,7 @@ import { fileSigner } from "../src/files/addresses";
 import { objectKey, type UploadedPart } from "../src/files/blobs";
 import { imageSize } from "../src/files/images";
 import { keptAs, UPLOAD_PART_SIZE } from "../src/files/uploads";
+import type { ImageTransformer } from "../src/runtime";
 import { heifFile, hvcC, irot, ispe } from "./heif-files";
 import { storedPng } from "./png-files";
 import {
@@ -13,8 +26,10 @@ import {
   apiWith,
   connect,
   createRoom,
+  direct,
   freshDeploy,
   freshRoom,
+  origin,
   post,
   reconnect,
   recordedImage,
@@ -67,8 +82,8 @@ const partOf = (bytes: Uint8Array, { partSize }: Upload, n: number) => bytes.sub
 /** `response`'s error. */
 const errorOf = async (response: Response) => ((await response.json()) as { error: string }).error;
 
-/** GETs `path`, a file's address, without a session, as anyone who has it can. */
-const fetchFile = (path: string, headers: Record<string, string> = {}, method = "GET") => api(path, { method, headers });
+/** GETs `path`, a file's address, as `session`, someone in its room, as their browser does. */
+const fetchFile = (session: Session, path: string, headers: Record<string, string> = {}, method = "GET") => api(path, { method, headers: { Cookie: session.cookie, ...headers } });
 
 /** Sends `bytes` as the preview of upload `id` in `room` as `session`, with their length, as the app sends one. */
 const sendPreview = (session: Session, room: RoomId, id: string, bytes: Uint8Array, headers: Record<string, string> = {}) =>
@@ -88,6 +103,19 @@ async function uploadWithPreview(session: Session, room: RoomId, name: string, b
   return (await last.json()) as FileMessage;
 }
 
+/**
+ * Starts uploading `bytes` as `session`, named `name`, of `type` and with what its browser `measured` of them, a
+ * sound's waveform or a video's length, then sends them, answering the message the room posts them as.
+ */
+async function uploadMeasured(session: Session, room: RoomId, name: string, bytes: Uint8Array, type: string, measured: { waveform?: unknown; duration?: unknown }): Promise<FileMessage> {
+  const response = await startUpload(session, room, { ...newUpload(name, bytes.length, type), ...measured });
+  expect(response.status, await response.clone().text()).toBe(201);
+  const { id } = (await response.json()) as Upload;
+  const last = await sendPart(session, room, id, 1, bytes);
+  expect(last.status, await last.clone().text()).toBe(201);
+  return (await last.json()) as FileMessage;
+}
+
 /** A PNG's signature and header, for a picture `width` by `height`: as much of one as the Worker reads to size it. */
 function pngHeader(width: number, height: number): Uint8Array {
   const bytes = new Uint8Array(33);
@@ -103,7 +131,7 @@ function pngHeader(width: number, height: number): Uint8Array {
  * Sends `bytes`, upload `upload`, in its parts as `session`, the last to a Worker whose Cloudflare Images
  * binding is `images`, answering the message the room posts it as.
  */
-async function finishWith(images: ImagesBinding | undefined, session: Session, room: RoomId, upload: Upload, bytes: Uint8Array): Promise<FileMessage> {
+async function finishWith(images: ImageTransformer | undefined, session: Session, room: RoomId, upload: Upload, bytes: Uint8Array): Promise<FileMessage> {
   for (let n = 1; n < upload.parts; n++) expect((await sendPart(session, room, upload.id, n, partOf(bytes, upload, n))).status).toBe(204);
   const last = partOf(bytes, upload, upload.parts);
   const headers = { Cookie: session.cookie, "Content-Length": String(last.length) };
@@ -116,7 +144,7 @@ async function finishWith(images: ImagesBinding | undefined, session: Session, r
 function watchedImages() {
   const images = (env as unknown as Env).IMAGES!;
   const input = vi.fn((stream: ReadableStream<Uint8Array>) => images.input(stream));
-  return { images: { input } as unknown as ImagesBinding, input };
+  return { images: { input } as unknown as ImageTransformer, input };
 }
 
 /** Cloudflare Images once the account has made as many pictures as its plan has this month, when it fails with error 9422. */
@@ -127,7 +155,7 @@ const usedUpImages = {
     },
     output: () => Promise.reject(Object.assign(new Error("IMAGES_TRANSFORM_ERROR 9422: usage limit reached"), { code: 9422 })),
   }),
-} as unknown as ImagesBinding;
+} as unknown as ImageTransformer;
 
 beforeEach(freshDeploy);
 afterEach(() => vi.restoreAllMocks());
@@ -159,7 +187,7 @@ describe("Attach files", () => {
         byteSize: moon.length,
         width: 640,
         height: 640,
-        url: expect.stringMatching(new RegExp(`^/files/${message.attachment.id}/[\\w-]{22}/moon\\.jpg$`)),
+        url: expect.stringMatching(new RegExp(`^/files/${room}/${message.attachment.id}/[\\w-]{22}/moon\\.jpg$`)),
         downloadUrl: `${message.attachment.url}?disposition=attachment`,
       },
     });
@@ -213,7 +241,7 @@ describe("Attach files", () => {
     const answered = await late;
     expect(answered.status).toBe(200);
     expect(await answered.json()).toEqual(message);
-    const served = await fetchFile(message.attachment.url);
+    const served = await fetchFile(ada, message.attachment.url);
     expect(served.headers.get("Content-Type")).toBe("image/png");
     expect(await digestOf(await served.arrayBuffer())).toBe(await digestOf(earth));
   });
@@ -252,7 +280,7 @@ describe("Attach files", () => {
     expect(sent.status, await sent.clone().text()).toBe(201);
     const { attachment } = (await sent.json()) as FileMessage;
     expect(attachment).toMatchObject({ id: upload.id, name: "earth.png", contentType: "image/png", width: 640, height: 800 });
-    const served = await fetchFile(attachment.url);
+    const served = await fetchFile(ada, attachment.url);
     expect(served.headers.get("Content-Type")).toBe("image/png");
     expect(await digestOf(await served.arrayBuffer())).toBe(await digestOf(earth));
   });
@@ -297,7 +325,7 @@ describe("How files are recognized", () => {
       byteSize: moon.length,
       width: 640,
       height: 640,
-      url: expect.stringMatching(new RegExp(`^/files/${file.id}/[\\w-]{22}/moon\\.jpg$`)),
+      url: expect.stringMatching(new RegExp(`^/files/${room}/${file.id}/[\\w-]{22}/moon\\.jpg$`)),
       downloadUrl: `${file.url}?disposition=attachment`,
     });
     expect(await blobOf(room, file.id)).toMatchObject({
@@ -311,7 +339,7 @@ describe("How files are recognized", () => {
       parts: "[]",
       completed_at: expect.any(String),
     });
-    expect(new Uint8Array(await (await fetchFile(file.url)).arrayBuffer())).toEqual(moon);
+    expect(new Uint8Array(await (await fetchFile(ada, file.url)).arrayBuffer())).toEqual(moon);
   });
 
   it("records a HEIC's size, turned as its boxes say", async () => {
@@ -337,7 +365,7 @@ describe("How files are recognized", () => {
     const message = (await last.json()) as FileMessage;
     const file = message.attachment;
     expect(file).toMatchObject({ id: upload.id, name: "earth.png", contentType: "image/png", byteSize: earth.length, width: 640, height: 800 });
-    expect(await digestOf(await (await fetchFile(file.url)).arrayBuffer())).toBe(await digestOf(earth));
+    expect(await digestOf(await (await fetchFile(ada, file.url)).arrayBuffer())).toBe(await digestOf(earth));
 
     const blob = await blobOf(room, upload.id);
     expect(blob).toMatchObject({ multipart_upload_id: expect.any(String), completed_at: expect.any(String) });
@@ -364,7 +392,7 @@ describe("How files are recognized", () => {
     expect(again.status, await again.clone().text()).toBe(201);
     const file = ((await again.json()) as FileMessage).attachment;
     expect(file).toMatchObject({ id: upload.id, name: "earth.png", contentType: "image/png", byteSize: earth.length });
-    expect(await digestOf(await (await fetchFile(file.url)).arrayBuffer())).toBe(await digestOf(earth));
+    expect(await digestOf(await (await fetchFile(ada, file.url)).arrayBuffer())).toBe(await digestOf(earth));
     expect(await blobOf(room, upload.id)).toMatchObject({ completed_at: expect.any(String) });
   });
 
@@ -404,7 +432,7 @@ describe("Image, video and file previews", () => {
     const moon = recordedImage("moon-thumb.jpg");
 
     const image = await uploadWithPreview(ada.session, room, "moon.jpg", moon, "image/jpeg", recordedImage("moon-avatar.webp"));
-    const [, , key, signature] = image.attachment.url.split("/") as [string, string, string, string];
+    const [, , , key, signature] = image.attachment.url.split("/") as [string, string, string, string, string];
     expect(image.attachment).toEqual({
       id: key,
       name: "moon.jpg",
@@ -412,15 +440,15 @@ describe("Image, video and file previews", () => {
       byteSize: moon.length,
       width: 640,
       height: 640,
-      url: `/files/${key}/${signature}/moon.jpg`,
-      downloadUrl: `/files/${key}/${signature}/moon.jpg?disposition=attachment`,
-      previewUrl: `/previews/${key}/${signature}/moon.jpg`,
+      url: `/files/${room}/${key}/${signature}/moon.jpg`,
+      downloadUrl: `/files/${room}/${key}/${signature}/moon.jpg?disposition=attachment`,
+      previewUrl: `/previews/${room}/${key}/${signature}/moon.jpg`,
     });
     expect((await ada.next("message.created")).message).toEqual(image);
 
     // Ember can't read a video's size, but its poster has its shape.
     const video = await uploadWithPreview(ada.session, room, "alpha centuri.mp4", new Uint8Array(1_000), "video/mp4", recordedImage("alpha-centuri-poster.webp"));
-    expect(video.attachment).toMatchObject({ contentType: "video/mp4", width: 320, height: 180, previewUrl: expect.stringMatching(/^\/previews\/[0-9a-z]{28}\/[\w-]{22}\/alpha%20centuri\.mp4$/) });
+    expect(video.attachment).toMatchObject({ contentType: "video/mp4", width: 320, height: 180, previewUrl: expect.stringMatching(new RegExp(`^/previews/${room}/[0-9a-z]{28}/[\\w-]{22}/alpha%20centuri\\.mp4$`)) });
     expect((await ada.next("message.created")).message).toEqual(video);
     expect((await connect(room, ada.session)).welcome.messages).toEqual([image, video]);
   });
@@ -446,12 +474,12 @@ describe("Image, video and file previews", () => {
     expect((await sendPreview(ada, room, upload.id, blackHole)).status).toBe(204);
     const message = (await (await sendPart(ada, room, upload.id, 1, clip)).json()) as FileMessage;
     expect(message.attachment).toMatchObject({ width: 1200, height: 675 });
-    expect(new Uint8Array(await (await fetchFile(message.attachment.previewUrl!)).arrayBuffer())).toEqual(blackHole);
+    expect(new Uint8Array(await (await fetchFile(ada, message.attachment.previewUrl!)).arrayBuffer())).toEqual(blackHole);
 
     const late = await sendPreview(ada, room, upload.id, recordedImage("moon-avatar.webp"));
     expect(late.status).toBe(409);
     expect(await errorOf(late)).toBe("The file is posted already");
-    expect(new Uint8Array(await (await fetchFile(message.attachment.previewUrl!)).arrayBuffer())).toEqual(blackHole);
+    expect(new Uint8Array(await (await fetchFile(ada, message.attachment.previewUrl!)).arrayBuffer())).toEqual(blackHole);
   });
 
   it("refuses a preview still arriving when the file was posted, keeping the one its message shows", async () => {
@@ -471,7 +499,7 @@ describe("Image, video and file previews", () => {
     await arriving.write(moon.subarray(100));
     await arriving.close();
     expect((await late).status).toBe(409);
-    expect(new Uint8Array(await (await fetchFile(message.attachment.previewUrl!)).arrayBuffer())).toEqual(blackHole);
+    expect(new Uint8Array(await (await fetchFile(ada, message.attachment.previewUrl!)).arrayBuffer())).toEqual(blackHole);
   });
 
   it("keeps a picture's thumbnail only where its own size is known and within 250 megapixels", async () => {
@@ -528,7 +556,7 @@ describe("Image, video and file previews", () => {
 
     const file = await uploadFile(ada, room, "Screenshot on 2026-11-03.png", screenshot, "image/png");
     expect(file).toMatchObject({ contentType: "image/png", width: 1600, height: 1200, previewUrl: expect.stringMatching(/^\/previews\//) });
-    const preview = await fetchFile(file.previewUrl!);
+    const preview = await fetchFile(ada, file.previewUrl!);
     expect(Object.fromEntries(preview.headers)).toMatchObject({
       "content-type": "image/webp",
       "content-disposition": `inline; filename="Screenshot on 2026-11-03.webp"; filename*=UTF-8''Screenshot%20on%202026-11-03.webp`,
@@ -541,7 +569,7 @@ describe("Image, video and file previews", () => {
     expect(larger.length).toBeGreaterThan(UPLOAD_PART_SIZE);
     const inParts = await uploadFile(ada, room, "larger.png", larger);
     expect(inParts).toMatchObject({ width: 2400, height: 1600, previewUrl: expect.any(String) });
-    expect(imageSize(new Uint8Array(await (await fetchFile(inParts.previewUrl!)).arrayBuffer()), "image/webp")).toEqual({ width: 1200, height: 800 });
+    expect(imageSize(new Uint8Array(await (await fetchFile(ada, inParts.previewUrl!)).arrayBuffer()), "image/webp")).toEqual({ width: 1200, height: 800 });
   });
 
   it("asks Cloudflare Images only for a picture that would otherwise show as a file, and that it reads", async () => {
@@ -558,7 +586,7 @@ describe("Image, video and file previews", () => {
     const upload = await started(ada, room, "screenshot.png", screenshot, "image/png");
     expect((await sendPreview(ada, room, upload.id, thumbnail)).status).toBe(204);
     const previewed = (await finishWith(images, ada, room, upload, screenshot)).attachment;
-    expect(new Uint8Array(await (await fetchFile(previewed.previewUrl!)).arrayBuffer())).toEqual(thumbnail);
+    expect(new Uint8Array(await (await fetchFile(ada, previewed.previewUrl!)).arrayBuffer())).toEqual(thumbnail);
     // Images reads at most 20 MB, 100 megapixels and 12,000 pixels a side, and Ember previews no picture of an unknown size.
     const large = (header: Uint8Array, length: number) => {
       const bytes = new Uint8Array(length);
@@ -600,59 +628,152 @@ describe("Image, video and file previews", () => {
   });
 });
 
+describe("Waveforms", () => {
+  /** The first bytes of an AAC recording in MP4, as a browser records an audio clip: its file type box, which says it's a sound. */
+  const M4A = fileOf(2_000, new Uint8Array([0, 0, 0, 0x20, ...new TextEncoder().encode("ftypM4A "), 0, 0, 0, 0, ...new TextEncoder().encode("M4A isommp42")]));
+
+  /** A waveform that rises from a whisper to as loud as the sound gets. */
+  const RISING = Array.from({ length: WAVEFORM_LENGTH }, (_, level) => level + 1);
+
+  it("keeps the waveform its uploader's browser works out for a sound, which its message shows wherever the room's messages are read", async () => {
+    const room = await freshRoom("lobby");
+    const ada = await connect(room, "Ada");
+    const clip = await uploadMeasured(ada.session, room, "Audio clip 2026-11-23 at 9.42.10 AM.m4a", M4A, "audio/mp4", { waveform: RISING });
+    expect(clip.attachment).toMatchObject({ contentType: "audio/mp4", waveform: RISING });
+    expect((await ada.next("message.created")).message).toEqual(clip);
+    expect((await connect(room, ada.session)).welcome.messages).toEqual([clip]);
+    expect(await blobOf(room, clip.attachment.id)).toMatchObject({ waveform: JSON.stringify(RISING) });
+
+    // A sound in a thread keeps its own.
+    const reply = await startUpload(ada.session, room, { ...newUpload("reply.m4a", M4A.length, "audio/mp4"), parentId: clip.id, waveform: RISING.toReversed() });
+    const { id } = (await reply.json()) as Upload;
+    expect(((await (await sendPart(ada.session, room, id, 1, M4A)).json()) as FileMessage).attachment.waveform).toEqual(RISING.toReversed());
+  });
+
+  it("keeps no waveform for a file its bytes say isn't a sound, whatever its browser called it, or a sound sent without one", async () => {
+    const ada = await signIn("Ada");
+    const room = await freshRoom("lobby");
+    const moon = await uploadMeasured(ada, room, "moon.m4a", recordedImage("moon-thumb.jpg"), "audio/mp4", { waveform: RISING });
+    expect(moon.attachment).toMatchObject({ contentType: "image/jpeg" });
+    expect(moon.attachment).not.toHaveProperty("waveform");
+    const unheard = await uploadFile(ada, room, "theme.m4a", M4A, "audio/mp4");
+    expect(unheard).toMatchObject({ contentType: "audio/mp4" });
+    expect(unheard).not.toHaveProperty("waveform");
+  });
+
+  it.each([
+    ["too few levels", RISING.slice(1)],
+    ["a level past 100", [...RISING.slice(1), 101]],
+    ["a level that isn't whole", [0.5, ...RISING.slice(1)]],
+    ["levels that aren't a list", RISING.join(",")],
+  ])("refuses to start an upload with %s for its waveform", async (_, waveform) => {
+    const ada = await signIn("Ada");
+    const room = await freshRoom("lobby");
+    const response = await startUpload(ada, room, { ...newUpload("theme.m4a", M4A.length, "audio/mp4"), waveform });
+    expect(response.status).toBe(422);
+    expect(await errorOf(response)).toBe(WAVEFORM_REFUSED);
+  });
+});
+
+describe("Video lengths", () => {
+  /** The first bytes of an H.264 video in MP4, as a browser records a video clip: its file type box, which says it's a video. */
+  const MP4 = fileOf(2_000, new Uint8Array([0, 0, 0, 0x20, ...new TextEncoder().encode("ftypisom"), 0, 0, 2, 0, ...new TextEncoder().encode("isomiso2avc1mp41")]));
+
+  it("keeps the length its uploader's browser reads of a video, which its message shows wherever the room's messages are read", async () => {
+    const room = await freshRoom("lobby");
+    const ada = await connect(room, "Ada");
+    const clip = await uploadMeasured(ada.session, room, "Video clip 2026-11-23 at 10.43.12 AM.mp4", MP4, "video/mp4", { duration: 15.023 });
+    expect(clip.attachment).toMatchObject({ contentType: "video/mp4", duration: 15.023 });
+    expect((await ada.next("message.created")).message).toEqual(clip);
+    expect((await connect(room, ada.session)).welcome.messages).toEqual([clip]);
+    expect(await blobOf(room, clip.attachment.id)).toMatchObject({ duration: 15.023 });
+
+    // A video in a thread keeps its own.
+    const reply = await startUpload(ada.session, room, { ...newUpload("reply.mp4", MP4.length, "video/mp4"), parentId: clip.id, duration: 3 });
+    const { id } = (await reply.json()) as Upload;
+    expect(((await (await sendPart(ada.session, room, id, 1, MP4)).json()) as FileMessage).attachment.duration).toBe(3);
+  });
+
+  it("keeps no length for a file its bytes say isn't a video, whatever its browser called it, or a video sent without one", async () => {
+    const ada = await signIn("Ada");
+    const room = await freshRoom("lobby");
+    const moon = await uploadMeasured(ada, room, "moon.mp4", recordedImage("moon-thumb.jpg"), "video/mp4", { duration: 15 });
+    expect(moon.attachment).toMatchObject({ contentType: "image/jpeg" });
+    expect(moon.attachment).not.toHaveProperty("duration");
+    const untimed = await uploadFile(ada, room, "launch.mp4", MP4, "video/mp4");
+    expect(untimed).toMatchObject({ contentType: "video/mp4" });
+    expect(untimed).not.toHaveProperty("duration");
+  });
+
+  it.each([
+    ["a length of nothing", 0],
+    ["a length under 0", -3],
+    ["a length past a day", 24 * 60 * 60 + 1],
+    ["a length that isn't a number", "0:15"],
+  ])("refuses to start an upload with %s", async (_, duration) => {
+    const ada = await signIn("Ada");
+    const room = await freshRoom("lobby");
+    const response = await startUpload(ada, room, { ...newUpload("launch.mp4", MP4.length, "video/mp4"), duration });
+    expect(response.status).toBe(422);
+    expect(await errorOf(response)).toBe(DURATION_REFUSED);
+  });
+});
+
 describe("File links", () => {
-  it("serves a preview to anyone with its address, under its file's signature, named for its type", async () => {
+  it("serves a preview to the room's people, under its file's signature, named for its type", async () => {
     const ada = await signIn("Ada");
     const room = await freshRoom("lobby");
     const thumbnail = recordedImage("moon-avatar.webp");
     const { attachment: file } = await uploadWithPreview(ada, room, "moon.jpg", recordedImage("moon-thumb.jpg"), "image/jpeg", thumbnail);
 
-    const shown = await fetchFile(file.previewUrl!);
+    const shown = await fetchFile(ada, file.previewUrl!);
     expect(shown.status).toBe(200);
     expect(Object.fromEntries(shown.headers)).toMatchObject({
       "content-type": "image/webp",
       "content-disposition": `inline; filename="moon.webp"; filename*=UTF-8''moon.webp`,
       "content-length": String(thumbnail.length),
-      "cache-control": "max-age=3600, public",
+      "cache-control": "max-age=3600, private",
+      vary: "Cookie",
       "x-content-type-options": "nosniff",
     });
     expect(new Uint8Array(await shown.arrayBuffer())).toEqual(thumbnail);
-    expect((await fetchFile(file.previewUrl!, { Range: "bytes=0-3" })).status).toBe(206);
+    expect((await fetchFile(ada, file.previewUrl!, { Range: "bytes=0-3" })).status).toBe(206);
 
-    const [, , key, signature] = file.previewUrl!.split("/") as [string, string, string, string];
+    const [, , , key, signature] = file.previewUrl!.split("/") as [string, string, string, string, string];
     const tampered = `${signature.slice(0, -1)}${signature.endsWith("A") ? "B" : "A"}`;
-    expect((await fetchFile(`/previews/${key}/${tampered}/moon.jpg`)).status).toBe(404);
+    expect((await fetchFile(ada, `/previews/${room}/${key}/${tampered}/moon.jpg`)).status).toBe(404);
     // A file sent without a preview has none to serve.
     const earth = await uploadFile(ada, room, "earth.png", recordedImage("earth-thumb.png"));
-    expect((await fetchFile(earth.url.replace(/^\/files\//, "/previews/"))).status).toBe(404);
+    expect((await fetchFile(ada, earth.url.replace(/^\/files\//, "/previews/"))).status).toBe(404);
   });
 
-  it("serves a file to anyone with its address, inline or as a download, for an hour of caching, without Campfire's version", async () => {
+  it("serves a file to the room's people, inline or as a download, for an hour of their browser's caching, without Campfire's version", async () => {
     const ada = await signIn("Ada");
     const room = await freshRoom("lobby");
     const moon = recordedImage("moon-thumb.jpg");
     const file = await uploadFile(ada, room, "moon.jpg", moon);
 
-    const shown = await fetchFile(file.url);
+    const shown = await fetchFile(ada, file.url);
     expect(shown.status).toBe(200);
     expect(Object.fromEntries(shown.headers)).toMatchObject({
       "content-type": "image/jpeg",
       "content-disposition": `inline; filename="moon.jpg"; filename*=UTF-8''moon.jpg`,
       "content-length": String(moon.length),
-      "cache-control": "max-age=3600, public",
+      "cache-control": "max-age=3600, private",
+      vary: "Cookie",
       "last-modified": expect.stringMatching(/ GMT$/),
       "x-content-type-options": "nosniff",
     });
     expect(shown.headers.has("X-Version")).toBe(false);
     expect(new Uint8Array(await shown.arrayBuffer())).toEqual(moon);
 
-    const downloaded = await fetchFile(file.downloadUrl);
+    const downloaded = await fetchFile(ada, file.downloadUrl);
     expect(downloaded.headers.get("Content-Disposition")).toBe(`attachment; filename="moon.jpg"; filename*=UTF-8''moon.jpg`);
     expect(new Uint8Array(await downloaded.arrayBuffer())).toEqual(moon);
     // The last disposition asked for, as Rack reads a query.
-    expect((await fetchFile(`${file.downloadUrl}&disposition=inline`)).headers.get("Content-Disposition")).toMatch(/^inline;/);
+    expect((await fetchFile(ada, `${file.downloadUrl}&disposition=inline`)).headers.get("Content-Disposition")).toMatch(/^inline;/);
 
-    const head = await fetchFile(file.url, {}, "HEAD");
+    const head = await fetchFile(ada, file.url, {}, "HEAD");
     expect(head.status).toBe(200);
     expect(head.headers.get("Content-Length")).toBe(String(moon.length));
     expect(head.headers.get("Last-Modified")).toBe(shown.headers.get("Last-Modified"));
@@ -665,7 +786,7 @@ describe("File links", () => {
     const report = await uploadFile(ada, room, " report: Q3/Q4‮.pdf ", new TextEncoder().encode("%PDF-1.7\n"));
     expect(report).toMatchObject({ name: "report- Q3-Q4-.pdf", contentType: "application/pdf" });
     expect(report.url).toMatch(/\/report-%20Q3-Q4-\.pdf$/);
-    const served = await fetchFile(report.url.replace(/[^/]+$/, "anything-else.exe"));
+    const served = await fetchFile(ada, report.url.replace(/[^/]+$/, "anything-else.exe"));
     expect(served.headers.get("Content-Type")).toBe("application/pdf");
     expect(served.headers.get("Content-Disposition")).toBe(`inline; filename="report- Q3-Q4-.pdf"; filename*=UTF-8''report-%20Q3-Q4-.pdf`);
 
@@ -673,7 +794,7 @@ describe("File links", () => {
     for (const name of [" . ", "..", "\0"]) {
       const file = await uploadFile(ada, room, name, new TextEncoder().encode("hi"));
       expect(file.url).toMatch(/\/-$/);
-      const shown = await fetchFile(file.url);
+      const shown = await fetchFile(ada, file.url);
       expect(shown.status, name).toBe(200);
       expect(shown.headers.get("Content-Disposition")).toBe(`attachment; filename="${file.name}"; filename*=UTF-8''${file.name}`);
     }
@@ -687,7 +808,7 @@ describe("File links", () => {
     const notes = await uploadFile(ada, room, "notes.txt", new TextEncoder().encode("hello world"), "text/plain");
     expect([svg.contentType, page.contentType, notes.contentType]).toEqual(["image/svg+xml", "text/html", "text/plain"]);
     for (const [file, type] of [[svg, "application/octet-stream"], [page, "application/octet-stream"], [notes, "text/plain"]] as const) {
-      const served = await fetchFile(file.url);
+      const served = await fetchFile(ada, file.url);
       expect(served.headers.get("Content-Type"), file.name).toBe(type);
       expect(served.headers.get("Content-Disposition"), file.name).toMatch(/^attachment;/);
     }
@@ -699,17 +820,17 @@ describe("File links", () => {
     const moon = recordedImage("moon-thumb.jpg");
     const file = await uploadFile(ada, room, "moon.jpg", moon);
 
-    const first = await fetchFile(file.url, { Range: "bytes=0-9" });
+    const first = await fetchFile(ada, file.url, { Range: "bytes=0-9" });
     expect(first.status).toBe(206);
     expect(first.headers.get("Content-Range")).toBe(`bytes 0-9/${moon.length}`);
     expect(first.headers.get("Content-Length")).toBe("10");
     expect(first.headers.get("Content-Type")).toBe("image/jpeg");
     expect(new Uint8Array(await first.arrayBuffer())).toEqual(moon.subarray(0, 10));
-    const end = await fetchFile(file.url, { Range: "bytes=-5" });
+    const end = await fetchFile(ada, file.url, { Range: "bytes=-5" });
     expect(end.headers.get("Content-Range")).toBe(`bytes ${moon.length - 5}-${moon.length - 1}/${moon.length}`);
     expect(new Uint8Array(await end.arrayBuffer())).toEqual(moon.subarray(-5));
 
-    const several = await fetchFile(file.url, { Range: "bytes=0-1, 10-12" });
+    const several = await fetchFile(ada, file.url, { Range: "bytes=0-1, 10-12" });
     expect(several.status).toBe(206);
     const boundary = several.headers.get("Content-Type")!.match(/^multipart\/byteranges; boundary=([0-9a-f]{32})$/)![1];
     const part = (start: number, end: number) =>
@@ -719,7 +840,7 @@ describe("File links", () => {
     expect(String.fromCharCode(...sent)).toBe(body);
     expect(several.headers.get("Content-Length")).toBe(String(sent.length));
 
-    const head = await fetchFile(file.url, { Range: "bytes=0-9" }, "HEAD");
+    const head = await fetchFile(ada, file.url, { Range: "bytes=0-9" }, "HEAD");
     expect(head.status).toBe(206);
     expect(head.headers.get("Content-Range")).toBe(`bytes 0-9/${moon.length}`);
     expect((await head.arrayBuffer()).byteLength).toBe(0);
@@ -731,7 +852,7 @@ describe("File links", () => {
     const moon = recordedImage("moon-thumb.jpg");
     const file = await uploadFile(ada, room, "moon.jpg", moon);
 
-    const unsatisfiable = await fetchFile(file.url, { Range: `bytes=${moon.length}-` });
+    const unsatisfiable = await fetchFile(ada, file.url, { Range: `bytes=${moon.length}-` });
     expect(unsatisfiable.status).toBe(416);
     expect(unsatisfiable.headers.get("Content-Range")).toBe(`bytes */${moon.length}`);
     expect(unsatisfiable.headers.get("Content-Type")).toBe("image/jpeg");
@@ -739,61 +860,130 @@ describe("File links", () => {
     expect(await unsatisfiable.text()).toBe("Byte range unsatisfiable\n");
 
     for (const range of ["items=0-1", "bytes=5-1", `bytes=${"0-0,".repeat(49)}1-1`]) {
-      const whole = await fetchFile(file.url, { Range: range });
+      const whole = await fetchFile(ada, file.url, { Range: range });
       expect(whole.status, range).toBe(200);
       expect((await whole.arrayBuffer()).byteLength, range).toBe(moon.length);
     }
     // As many as Rack would send one by one, here still within a request's calls to R2.
-    expect((await fetchFile(file.url, { Range: `bytes=${"0-0,".repeat(48)}1-1` })).status).toBe(206);
+    expect((await fetchFile(ada, file.url, { Range: `bytes=${"0-0,".repeat(48)}1-1` })).status).toBe(206);
   });
 
   it("answers 304 to a browser whose copy is as new, and the file to one whose copy is older", async () => {
     const ada = await signIn("Ada");
     const room = await freshRoom("lobby");
     const file = await uploadFile(ada, room, "moon.jpg", recordedImage("moon-thumb.jpg"));
-    const lastModified = (await fetchFile(file.url)).headers.get("Last-Modified")!;
+    const lastModified = (await fetchFile(ada, file.url)).headers.get("Last-Modified")!;
 
     // The very time, as Rack::Files checks it.
-    const same = await fetchFile(file.url, { "If-Modified-Since": lastModified });
+    const same = await fetchFile(ada, file.url, { "If-Modified-Since": lastModified });
     expect(same.status).toBe(304);
     expect(same.headers.get("Content-Type")).toBe("image/jpeg");
-    expect(same.headers.get("Cache-Control")).toBe("max-age=3600, public");
+    expect(same.headers.get("Cache-Control")).toBe("max-age=3600, private");
     expect(same.headers.has("Last-Modified")).toBe(false);
     // Any later time, as Rack::ConditionalGet checks it, unless the browser names a version too.
     const later = new Date(Date.parse(lastModified) + 60_000).toUTCString();
-    const newer = await fetchFile(file.url, { "If-Modified-Since": later });
+    const newer = await fetchFile(ada, file.url, { "If-Modified-Since": later });
     expect(newer.status).toBe(304);
     expect(newer.headers.has("Content-Type")).toBe(false);
-    expect((await fetchFile(file.url, { "If-Modified-Since": later, "If-None-Match": '"v1"' })).status).toBe(200);
+    expect((await fetchFile(ada, file.url, { "If-Modified-Since": later, "If-None-Match": '"v1"' })).status).toBe(200);
     const earlier = new Date(Date.parse(lastModified) - 60_000).toUTCString();
-    expect((await fetchFile(file.url, { "If-Modified-Since": earlier })).status).toBe(200);
+    expect((await fetchFile(ada, file.url, { "If-Modified-Since": earlier })).status).toBe(200);
   });
 
   it("answers an empty 404 for an address Ember didn't make or a file it doesn't have, and Campfire's 404 page to anything but a read", async () => {
     const ada = await signIn("Ada");
     const room = await freshRoom("lobby");
+    const other = await freshRoom("design");
     const file = await uploadFile(ada, room, "moon.jpg", recordedImage("moon-thumb.jpg"));
-    const [, , key, signature] = file.url.split("/") as [string, string, string, string];
+    const [, , , key, signature] = file.url.split("/") as [string, string, string, string, string];
     const tampered = `${signature.slice(0, -1)}${signature.endsWith("A") ? "B" : "A"}`;
-    const other = await (await fileSigner("test-secret"))("0".repeat(28), "moon.jpg");
+    const signer = await fileSigner("test-secret");
     for (const path of [
-      `/files/${key}/${tampered}/moon.jpg`,
-      `/files/${key}/${signature}x/moon.jpg`,
-      `/files/${key.toUpperCase()}/${signature}/moon.jpg`,
-      `/files/${"0".repeat(28)}/${signature}/moon.jpg`,
-      other.url,
+      `/files/${room}/${key}/${tampered}/moon.jpg`,
+      `/files/${room}/${key}/${signature}x/moon.jpg`,
+      `/files/${room}/${key.toUpperCase()}/${signature}/moon.jpg`,
+      `/files/${room}/${"0".repeat(28)}/${signature}/moon.jpg`,
+      // Under another room's address, which its signature isn't for, though Ada's in that room too.
+      `/files/${other}/${key}/${signature}/moon.jpg`,
+      // Signed for a file R2 doesn't have.
+      (await signer(room, "0".repeat(28), "moon.jpg")).url,
+      // Signed by another Worker, with another secret.
+      (await (await fileSigner("another-secret"))(room, key, "moon.jpg")).url,
     ]) {
-      const response = await fetchFile(path);
+      const response = await fetchFile(ada, path);
       expect(response.status, path).toBe(404);
       expect(response.headers.get("Content-Type"), path).toBe("text/html");
       expect(await response.text(), path).toBe("");
     }
-    // Another Worker's addresses, signed with another secret.
-    expect((await apiWith({ SESSION_SECRET: "another-secret" }, file.url)).status).toBe(404);
     for (const method of ["POST", "PUT", "DELETE"]) {
       const response = await api(file.url, { method, headers: { Cookie: ada.cookie } });
       expect(response.status, method).toBe(404);
       expect(await response.text(), method).toContain("<html");
+    }
+  });
+});
+
+describe("Who opens a file", () => {
+  it("opens a file and its preview only for someone signed in who's in its room, as Slack does, sending anyone else to sign in", async () => {
+    const [ada, grace, linus] = [await signIn("Ada"), await signIn("Grace"), await signIn("Linus")];
+    const design = await createRoom("design", { closedTo: [ada.user.id, grace.user.id], as: ada });
+    const moon = recordedImage("moon-thumb.jpg");
+    const { attachment: file } = await uploadWithPreview(ada, design.id, "moon.jpg", moon, "image/jpeg", recordedImage("moon-avatar.webp"));
+
+    // A session token nobody has, in the cookie that would carry one.
+    const unknown = `${grace.cookie.split("=")[0]}=${"A".repeat(43)}`;
+    const signedOut: HeadersInit[] = [{}, { Cookie: unknown }];
+    for (const path of [file.url, file.downloadUrl, file.previewUrl!]) {
+      expect((await fetchFile(grace, path)).status, path).toBe(200);
+      // Signed out, the browser goes to sign in, as for an avatar, before the address is looked at.
+      for (const headers of signedOut) {
+        const response = await api(path, { headers, redirect: "manual" });
+        expect([response.status, response.headers.get("Location")], path).toEqual([302, `${origin}/session/new`]);
+      }
+      // Someone who isn't in the room has nothing at the address, as for an address Ember didn't make.
+      const outsider = await fetchFile(linus, path);
+      expect([outsider.status, await outsider.text()], path).toEqual([404, ""]);
+    }
+    expect(new Uint8Array(await (await fetchFile(grace, file.url)).arrayBuffer())).toEqual(moon);
+    // Even an address Ember didn't make sends the browser to sign in, so nobody signed out learns what's there.
+    expect((await api(`/files/${design.id}/${"0".repeat(28)}/signature/moon.jpg`, { redirect: "manual" })).status).toBe(302);
+  });
+
+  it("stops opening a room's files for someone once they're out of the room, and for everyone once it's deleted", async () => {
+    const [ada, grace] = [await signIn("Ada"), await signIn("Grace")];
+    const design = await createRoom("design", { closedTo: [ada.user.id, grace.user.id], as: ada });
+    const file = await uploadFile(grace, design.id, "moon.jpg", recordedImage("moon-thumb.jpg"));
+    expect((await fetchFile(grace, file.url)).status).toBe(200);
+
+    const change = await api(`/api/rooms/${design.id}`, { method: "PATCH", headers: { Cookie: ada.cookie }, body: JSON.stringify({ kind: "closed", memberIds: [ada.user.id] }) });
+    expect(change.status).toBe(200);
+    expect((await fetchFile(grace, file.url)).status).toBe(404);
+    expect((await fetchFile(ada, file.url)).status).toBe(200);
+
+    expect((await api(`/api/rooms/${design.id}`, { method: "DELETE", headers: { Cookie: ada.cookie } })).status).toBe(204);
+    expect((await fetchFile(ada, file.url)).status).toBe(404);
+  });
+
+  it("opens a DM's files only for the two in it", async () => {
+    const [ada, grace, linus] = [await signIn("Ada"), await signIn("Grace"), await signIn("Linus")];
+    const dm = await direct(ada, grace);
+    const file = await uploadFile(ada, dm.id, "moon.jpg", recordedImage("moon-thumb.jpg"));
+
+    expect((await fetchFile(grace, file.url)).status).toBe(200);
+    expect((await fetchFile(linus, file.url)).status).toBe(404);
+  });
+
+  it("answers the addresses files had before they were for their room's people alone as an address it doesn't have", async () => {
+    const ada = await signIn("Ada");
+    const room = await freshRoom("lobby");
+    const file = await uploadFile(ada, room, "moon.jpg", recordedImage("moon-thumb.jpg"));
+    const [, , , key, signature] = file.url.split("/") as [string, string, string, string, string];
+
+    for (const path of [`/files/${key}/${signature}/moon.jpg`, `/previews/${key}/${signature}/moon.jpg`]) {
+      const response = await fetchFile(ada, path);
+      expect(response.status, path).toBe(404);
+      // As a page, which a file never is.
+      expect(response.headers.has("Content-Security-Policy"), path).toBe(true);
     }
   });
 });
@@ -938,7 +1128,7 @@ describe("Health check", () => {
     const response = await apiWith(unbound, `/api/rooms/${room}/uploads`, { method: "POST", headers: { Cookie: ada.cookie }, body: JSON.stringify(newUpload("moon.jpg", 1)) });
     expect(response.status).toBe(503);
     expect(await errorOf(response)).toBe("Ember isn't set up to store files");
-    expect((await apiWith(unbound, file.url)).status).toBe(404);
+    expect((await apiWith(unbound, file.url, { headers: { Cookie: ada.cookie } })).status).toBe(404);
     const upload = await started(ada, room, "moon.jpg", new Uint8Array(1));
     const preview = recordedImage("moon-avatar.webp");
     const headers = { Cookie: ada.cookie, "Content-Length": String(preview.length) };
