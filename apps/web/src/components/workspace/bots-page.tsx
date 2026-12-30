@@ -1,8 +1,10 @@
 import { useCallback, useContext, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import type { RoomIconName, SidebarRoom } from "@ember/protocol";
 import { botMessagesPath, botSlackPath, type Bot, type BotRoom, type Command, type Commands } from "@ember/protocol/bots";
 import type { RoomId, UserId } from "@ember/protocol";
 import { useFlash } from "@/components/flash";
 import { Attachment, ChatBubbleEmpty, EditPencil, Internet, NavArrowRight, Plus, Terminal, Trash } from "@/components/icons/iconoir";
+import { RoomIcon } from "@/components/icons/room-icon";
 import { PageLink } from "@/components/page-link";
 import { TranslationButton } from "@/components/translation-button";
 import { PeopleContext, type People } from "@/hooks/use-directory";
@@ -25,13 +27,21 @@ export const curlUploadLine = (url: string) => `curl -F "attachment=@/path/to/fi
 /** Campfire's `.input.fill-white` in a panel: 42px tall, or 44px for fingers. */
 const INPUT = "min-h-[42px] w-full min-w-0 rounded-[9px] border bg-background px-[0.8em] py-[0.5em] text-base focus:border-muted-foreground touch:min-h-11";
 
-/** A form's button, as New domain asks for one. */
-const BUTTON = "inline-flex min-h-11 items-center justify-center rounded-[9px] border bg-background px-3.5 py-2.5 font-medium disabled:opacity-50";
 /** What a bot's row says of a bot in no rooms, which has no commands. */
 export const NO_ROOMS = "No rooms";
 
+/** What a bot's row says of the rooms it's in: how many, then the first few by name. */
+export const roomsLine = (rooms: BotRoom[]) =>
+  rooms.length === 0 ? NO_ROOMS : `In ${rooms.length} ${rooms.length === 1 ? "room" : "rooms"}: ${roomNames(rooms)}`;
+
+/** Each room's icon as the sidebar shows it, by the room's id. */
+type RoomIcons = ReadonlyMap<string, RoomIconName | null>;
+
 /** A row that opens to what's under it, as a bot's opens to its rooms and a room's to its commands. */
 const DISCLOSURE = "group flex min-w-0 cursor-pointer items-center gap-x-[1ch] text-start";
+
+/** A form's button, as New domain asks for one. */
+const BUTTON = "inline-flex min-h-11 items-center justify-center rounded-[9px] border bg-background px-3.5 py-2.5 font-medium disabled:opacity-50";
 
 /**
  * Sends anyone but an administrator to workspace settings with an alert, as the Custom CSS page does:
@@ -51,19 +61,20 @@ export function useAdministratorsOnly(onFailed: (error: unknown) => void) {
 }
 
 /**
- * The Chat bots page: what bots do, in short, and Add a chat bot, then each active bot by name in its own
- * card, with a link to its settings and, for each room it's in, the commands that post to the room as it,
- * which their buttons copy. A bot of the workspace's can be given a command to answer, and a room's
- * messages to hear, each in the bot's card below. Go Back returns to workspace settings. A bot deleted or
- * renamed elsewhere leaves or is renamed here as soon as the people directory hears of it.
+ * The Chat bots page: what bots do, in short, and Add a chat bot, then a row for each active bot by name,
+ * with the rooms it's in and a link to its settings. A bot's row opens to its rooms, each with its icon
+ * from `rooms`, the sidebar's, and each room to the commands that post to it as the bot, which their
+ * buttons copy, so a page of many bots stays short. Go Back returns to workspace settings. A bot deleted
+ * or renamed elsewhere leaves or is renamed here as soon as the people directory hears of it.
  */
-export function BotsPage({ onFailed }: { onFailed: (error: unknown) => void }) {
+export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onFailed: (error: unknown) => void }) {
   const [bots, setBots] = useState<Bot[] | null>(null);
   const [commands, setCommands] = useState<Commands | null>(null);
   // Why the commands couldn't be had, which keeps the bots, their addresses and their settings links
   // from hiding behind them, said under the list until another ask for the commands answers.
   const [commandsError, setCommandsError] = useState<unknown>(null);
   const people = useContext(PeopleContext);
+  const icons = useMemo(() => iconsOf(rooms), [rooms]);
   const { failed } = useAdministratorsOnly(onFailed);
   useTitle("Chat bots");
 
@@ -87,6 +98,7 @@ export function BotsPage({ onFailed }: { onFailed: (error: unknown) => void }) {
     return () => void (stopped = true);
   }, [failed]);
 
+  const listed = bots && listedNow(bots, people);
   // Reads the commands again, as saving one, taking one away or ticking a room changes them.
   const commandsChanged = useCallback(() => {
     fetchCommands().then(
@@ -98,7 +110,6 @@ export function BotsPage({ onFailed }: { onFailed: (error: unknown) => void }) {
     );
   }, []);
 
-  const listed = bots && listedNow(bots, people);
   return (
     <SettingsPage back={WORKSPACE_SETTINGS_PATH}>
       {/* `.panel--wide`: 900px. Spaced as workspace settings' sections are. */}
@@ -116,7 +127,7 @@ export function BotsPage({ onFailed }: { onFailed: (error: unknown) => void }) {
           </div>
           <p className="col-span-full mt-1.5 max-w-prose text-muted-foreground">
             Chat bots let other apps and services post in your rooms, and reply when people talk to them.
-            Each of a bot's rooms gets two addresses, one for posting text or a file and one that takes a Slack incoming webhook's payload.
+            Each room a bot is in has its own addresses: curl commands for posting a message or a file, and a URL that takes a Slack incoming webhook's payload.
             Give a bot a webhook URL, and Ember sends it every message that @mentions it or is sent to it in a DM, then posts whatever it answers within 30 seconds.
             Register a command for a bot, and typing /name in a room it's in sends it what was typed, its answer posted as the bot.
             Or set a room to send a bot every message written there, mention or no.
@@ -130,14 +141,14 @@ export function BotsPage({ onFailed }: { onFailed: (error: unknown) => void }) {
             <span>Add a chat bot</span>
           </PageLink>
         </header>
-        {/* The bots are listed once they've loaded, whether the commands did or not, which each card
-            takes as they come, and why they couldn't be had is said under the list. */}
-        <menu aria-labelledby="chat-bots-heading" className="flex flex-col gap-4">
-          {bots &&
-            listedNow(bots, people).map((bot) => (
-              <BotItem key={bot.id} bot={bot} commands={commands} onChanged={commandsChanged} />
+        {/* One card, as wide as the heading, with a row for each bot, as the AI assistant tab lists its agents. */}
+        {listed && listed.length > 0 && (
+          <menu aria-labelledby="chat-bots-heading" className="flex flex-col rounded-[10px] border bg-surface">
+            {listed.map((bot) => (
+              <BotItem key={bot.id} bot={bot} icons={icons} commands={commands} onChanged={commandsChanged} />
             ))}
-        </menu>
+          </menu>
+        )}
         {commandsError !== null && (
           <p role="alert" className="flex flex-wrap items-center gap-x-3 px-1 text-[13px] leading-normal text-negative">
             The workspace's commands couldn't be loaded.
@@ -151,12 +162,21 @@ export function BotsPage({ onFailed }: { onFailed: (error: unknown) => void }) {
   );
 }
 
+/**
+ * The icons of the rooms in the sidebar, `rooms`, by their ids. A room that isn't there, as a private room
+ * the administrator isn't in, has none, and shows `#`.
+ */
+const iconsOf = (rooms: SidebarRoom[] | null): RoomIcons => new Map(rooms?.flatMap((room) => (room.kind === "direct" ? [] : [[room.id, room.icon]])));
+
 /** `bots` as the people directory has them now: by their names now, as the server orders them, and without those it says are gone. */
 const listedNow = (bots: Bot[], people: People) =>
   byName(bots.filter(({ id }) => people.get(id)?.status !== "deactivated").map((bot) => ({ ...bot, name: people.get(bot.id)?.name ?? bot.name })));
 
-/** The bot, with its avatar, name and edit link, then its rooms' commands, and the commands it answers. The commands are null until they've loaded, or once they couldn't be, which shows neither tick nor command. */
-function BotItem({ bot, commands, onChanged }: { bot: Bot; commands: Commands | null; onChanged: () => void }) {
+/**
+ * A bot's row: its avatar, linking to its page, its name over the rooms it's in, and its edit link. The
+ * name opens the bot to its rooms, unless it's in none, and shows them until it's clicked again, and the commands it answers. The commands are null until they've loaded, or once they couldn't be, which shows neither tick nor command.
+ */
+function BotItem({ bot, commands, onChanged, icons }: { bot: Bot; commands: Commands | null; onChanged: () => void; icons: RoomIcons }) {
   const flash = useFlash();
   // A tick that couldn't be saved is unticked again by the reading that answers, so why it didn't is said.
   const ticked = async (roomId: RoomId, subscribed: boolean) => {
@@ -169,40 +189,81 @@ function BotItem({ bot, commands, onChanged }: { bot: Bot; commands: Commands | 
     }
   };
   const itsRooms = new Set((commands?.subscriptions ?? []).filter(({ botId }) => botId === bot.id).map(({ roomId }) => roomId));
+  const [open, setOpen] = useState(false);
+  const nameId = useId();
+  const roomsNamedId = useId();
+  const roomsId = useId();
+  const named = (
+    <span className="min-w-0">
+      <strong id={nameId} className="block truncate text-[17px]">
+        {bot.name}
+      </strong>
+      <span id={roomsNamedId} className="block truncate text-[13px] text-muted-foreground">
+        {roomsLine(bot.rooms)}
+      </span>
+    </span>
+  );
   return (
-    <li className="flex flex-col gap-x-[1ch] gap-y-4 rounded-[10px] border bg-surface px-[2ch] py-4">
+    <li className="flex flex-col gap-3 border-t px-[2ch] py-3 first:border-t-0 max-md:px-3">
       <div className="flex items-center gap-x-[1ch]">
         <AvatarLink user={bot} lazy className="size-[2.65em]" />
-        <div className="min-w-0">
-          <div className="truncate text-[17px]">
-            <strong>{bot.name}</strong>
-          </div>
-        </div>
-        <PageLink href={botSettingsPath(bot.id)} className={cn(ROUND_BUTTON, "ml-auto")}>
+        {bot.rooms.length === 0 ? (
+          <div className="min-w-0 flex-1">{named}</div>
+        ) : (
+          <button
+            type="button"
+            aria-labelledby={nameId}
+            aria-describedby={roomsNamedId}
+            aria-expanded={open}
+            aria-controls={open ? roomsId : undefined}
+            onClick={() => setOpen(!open)}
+            className={cn(DISCLOSURE, "min-h-11 flex-1")}
+          >
+            {named}
+            <Chevron />
+          </button>
+        )}
+        <PageLink href={botSettingsPath(bot.id)} className={ROUND_BUTTON}>
           <EditPencil className="size-[1.3em]" />
           <span className="sr-only">Edit {bot.name}</span>
         </PageLink>
       </div>
-      {bot.rooms.length === 0 && <p className="text-message-muted">{NO_ROOMS}</p>}
-      {bot.rooms.map((room) => (
-        <RoomCommands key={room.id} room={room} botKey={bot.key} listening={itsRooms.has(room.id)} onTick={ticked} />
-      ))}
-      <BotCommands bot={bot} commands={(commands?.commands ?? []).filter(({ bot: { id } }) => id === bot.id)} onChanged={onChanged} />
+      {open && (
+        <ul id={roomsId} aria-label={`Rooms for ${bot.name}`} className="flex flex-col rounded-[10px] border bg-background">
+          {bot.rooms.map((room) => (
+            <RoomItem key={room.id} room={room} icon={icons.get(room.id) ?? null} bot={bot} startsOpen={bot.rooms.length === 1} listening={itsRooms.has(room.id)} onTick={ticked} />
+          ))}
+        </ul>
+      )}
+      {(open || bot.rooms.length === 0) && <BotCommands bot={bot} commands={(commands?.commands ?? []).filter(({ bot: { id } }) => id === bot.id)} onChanged={onChanged} />}
     </li>
   );
 }
 
 /**
- * The commands that post to `room` as the bot whose key is `botKey`, and its Slack-compatible webhook, in
- * a fieldset with the room's name on its border, with the room's tick for the bot's hearing its messages.
+ * One of a bot's rooms: its icon, as the sidebar shows it, and its name, which opens to the commands that
+ * post to the room as `bot`, and its Slack-compatible webhook, in a group named for the room. A bot's only
+ * room starts open, as there's no other to choose.
  */
-function RoomCommands({ room, botKey, listening, onTick }: { room: BotRoom; botKey: string; listening: boolean; onTick: (roomId: RoomId, subscribed: boolean) => void }) {
+function RoomItem({ room, icon, bot, startsOpen, listening, onTick }: { room: BotRoom; icon: RoomIconName | null; bot: Bot; startsOpen: boolean; listening: boolean; onTick: (roomId: RoomId, subscribed: boolean) => void }) {
+  const [open, setOpen] = useState(startsOpen);
+  const commandsId = useId();
   return (
-    <fieldset className="flex min-w-0 flex-col gap-x-[1ch] gap-y-4 rounded-[10px] border border-muted-foreground px-[1ch] py-4">
-      <legend className="mx-auto flex max-w-full min-w-0 justify-center px-[1ch] text-start">
-        <strong className="truncate">{room.name}</strong>
-      </legend>
-      <PostingCommands room={room} botKey={botKey} />
+    <li className="border-t first:border-t-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={open ? commandsId : undefined}
+        onClick={() => setOpen(!open)}
+        className={cn(DISCLOSURE, "min-h-10 w-full px-[1.5ch] touch:min-h-11")}
+      >
+        <RoomIcon icon={icon} size={17} className="w-[18px] shrink-0 text-center text-[20px] leading-none text-muted-foreground" />
+        <span className="truncate font-medium">{room.name}</span>
+        <Chevron />
+      </button>
+      {open && (
+        <div id={commandsId} role="group" aria-label={room.name} className="flex min-w-0 flex-col gap-4 px-[1.5ch] pt-1 pb-4">
+          <PostingCommands room={room} bot={bot} />
       <label className="flex min-h-[24px] cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted touch:min-h-11">
         <input
           type="checkbox"
@@ -214,51 +275,101 @@ function RoomCommands({ room, botKey, listening, onTick }: { room: BotRoom; botK
           Send it <strong className="font-semibold text-message-ink">every message</strong> posted here, mention or no
         </span>
       </label>
-    </fieldset>
+        </div>
+      )}
+    </li>
   );
 }
 
-/** The commands that post to `room` as the bot whose key is `botKey`, and its Slack-compatible webhook, each with a button that copies it. */
-export function PostingCommands({ room, botKey }: { room: BotRoom; botKey: string }) {
-  const url = new URL(botMessagesPath(room.id, botKey), location.origin).href;
+/** The arrow at the end of a row that opens, which turns to point down while it's open. */
+function Chevron() {
+  return (
+    <NavArrowRight className="ms-auto size-[18px] shrink-0 text-muted-foreground transition-transform duration-150 ease-[ease] group-hover:text-foreground group-aria-expanded:rotate-90" />
+  );
+}
+
+/**
+ * The commands that post to `room` as `bot`, and its Slack-compatible webhook, each named over a line
+ * saying what it's for, with a button that copies it.
+ */
+export function PostingCommands({ room, bot }: { room: BotRoom; bot: Pick<Bot, "name" | "key"> }) {
+  const url = new URL(botMessagesPath(room.id, bot.key), location.origin).href;
+  const where = <strong className="font-semibold text-foreground">#{room.name}</strong>;
   return (
     <>
       <Command
         icon={<ChatBubbleEmpty className="size-6 flex-none" />}
+        title="Post a message"
         command={curlTextLine(url)}
-        label="curl command for posting messages"
         copyLabel="Copy message command"
-      />
+      >
+        Send text to {where} as {bot.name} from a script or terminal. Swap <Placeholder>Hello!</Placeholder> for your words.
+      </Command>
       <Command
         icon={<Attachment className="size-6 flex-none" />}
+        title="Post a file"
         command={curlUploadLine(url)}
-        label="curl command for posting attachments"
         copyLabel="Copy attachment command"
-      />
+      >
+        Drop a screenshot, log or report into {where}. Swap <Placeholder>/path/to/file</Placeholder> for yours.
+      </Command>
       <Command
         icon={<Internet className="size-6 flex-none" />}
-        command={new URL(botSlackPath(room.id, botKey), location.origin).href}
-        label="Slack-compatible webhook URL"
+        title="Slack-compatible webhook"
+        command={new URL(botSlackPath(room.id, bot.key), location.origin).href}
         copyLabel="Copy Slack-compatible webhook URL"
-      />
+      >
+        Paste this wherever a tool asks for a Slack webhook URL, and it posts to {where} instead.
+      </Command>
     </>
   );
 }
 
-function Command({ icon, command, label, copyLabel }: { icon: ReactNode; command: string; label: string; copyLabel: string }) {
+/**
+ * A command or address to copy: its icon beside its title, which names its field, over what it's for,
+ * `children`, which describes the field, then the field and its copy button, under the words, or on
+ * phones, under the icon too, for the room.
+ */
+function Command({ icon, title, command, copyLabel, children }: { icon: ReactNode; title: string; command: string; copyLabel: string; children: ReactNode }) {
+  const titleId = useId();
+  const descriptionId = useId();
   return (
-    <div className="flex items-center gap-x-[1ch]">
-      {icon}
-      <div className="min-w-0 grow">
-        {/* A command is there to be copied, so Enter in one doesn't send a form around it, as the bot form is. */}
-        <input type="text" value={command} aria-label={label} readOnly onKeyDown={(event) => event.key === "Enter" && event.preventDefault()} className={INPUT} />
+    <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-[1ch]">
+      {/* Level with the title's first line. */}
+      <span className="pt-[3px]">{icon}</span>
+      <div className="min-w-0">
+        <p id={titleId} className="text-[15px] font-semibold">
+          {title}
+        </p>
+        <p id={descriptionId} className="text-[14px] wrap-break-word text-muted-foreground">
+          {children}
+        </p>
       </div>
-      {/* `.txt-small`, which draws the icon smaller. */}
-      <div className="text-[0.8rem]">
-        <CopyButton text={command} label={copyLabel} className={ROUND_BUTTON} />
+      <div className="col-start-2 mt-2 flex items-center gap-x-[1ch] upto-500px:col-span-full upto-500px:col-start-1">
+        <div className="min-w-0 grow">
+          {/* A command is there to be copied, so Enter in one doesn't send a form around it, as the bot form is. */}
+          <input
+            type="text"
+            value={command}
+            aria-labelledby={titleId}
+            aria-describedby={descriptionId}
+            readOnly
+            onKeyDown={(event) => event.key === "Enter" && event.preventDefault()}
+            className={INPUT}
+          />
+        </div>
+        {/* `.txt-small`, which draws the icon smaller. */}
+        <div className="text-[0.8rem]">
+          <CopyButton text={command} label={copyLabel} className={ROUND_BUTTON} />
+        </div>
       </div>
     </div>
   );
+}
+
+/** The part of a command to change before running it, as code. */
+function Placeholder({ children }: { children: ReactNode }) {
+  return <code className="rounded-[4px] bg-foreground/8 px-1 font-mono text-[0.9em] text-foreground">{children}</code>;
 }
 
 /**

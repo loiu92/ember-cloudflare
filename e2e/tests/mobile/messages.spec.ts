@@ -15,6 +15,7 @@ test("message actions open with a tap and fit the phone", async ({ page, room, p
   const message = page.getByRole("article").filter({ hasText: "Tap the options button" });
   const options = message.getByRole("button", { name: "Message options" });
   const actions = page.getByRole("group", { name: "Message actions" });
+  await expect(options).toHaveCSS("opacity", "1");
   await options.tap();
   await expect(actions).toBeVisible();
   await screenIsFine();
@@ -37,9 +38,9 @@ test("message actions open with a tap and fit the phone", async ({ page, room, p
   await screenIsFine({ denseTargets: [REACTION_PILLS] });
 });
 
-test("Add a boost, New boost's form and Delete this boost fit the phone", async ({ page, room, participant, screenIsFine }) => {
+test("Add a boost and New boost's form fit the phone, and a tap joins or takes back a reaction", async ({ page, room, participant, screenIsFine }) => {
   const ada = await participant("Ada");
-  await ada.say("React to this in your own words");
+  const said = await ada.say("React to this in your own words");
   await openRoom(page, room);
 
   const message = page.getByRole("article").filter({ hasText: "React to this" });
@@ -61,13 +62,73 @@ test("Add a boost, New boost's form and Delete this boost fit the phone", async 
   await message.getByRole("button", { name: "Add reaction" }).tap();
   const mine = reactions.getByRole("button", { name: "Lovely!" });
   await expect(mine).toBeVisible();
-
   await mine.tap();
-  const remove = reactions.getByRole("button", { name: "Delete this boost" });
-  await expect(remove).toBeFocused();
-  await screenIsFine({ denseTargets: [REACTION_PILLS] });
-  await remove.tap();
   await expect(mine).toHaveCount(0);
+
+  // Holding someone else's reaction names who added it, as Slack's apps do, and adds nothing. The name stays
+  // as the finger lifts, which a phone takes for the finger leaving the reaction.
+  await ada.boost(said.id, "🔥");
+  const theirs = reactions.getByRole("button", { name: /^🔥, 1 reaction: Ada/ });
+  const finger = { pointerType: "touch", pointerId: 7, isPrimary: true };
+  await theirs.dispatchEvent("pointerdown", finger);
+  const who = page.getByRole("tooltip").filter({ hasText: "reacted with" });
+  await expect(who).toContainText("Ada reacted with 🔥");
+  for (const lift of ["pointerup", "pointerout", "pointerleave"]) await theirs.dispatchEvent(lift, finger);
+  await expect(theirs).toHaveAttribute("data-state", /open/);
+  await expect(theirs).toHaveAttribute("aria-pressed", "false");
+
+  // And a tap adds it for you.
+  await theirs.tap();
+  await expect(reactions.getByRole("button", { name: "🔥, 2 reactions", pressed: true })).toBeVisible();
+  await expect(who).toHaveCount(0);
+  await screenIsFine({ denseTargets: [REACTION_PILLS] });
+});
+
+test("a finger holding a message opens its actions with More actions under them, as Slack's apps do, and they fit the phone", async ({ page, room, participant, screenIsFine }) => {
+  const ada = await participant("Ada");
+  await ada.say("Hold me to see what you can do");
+  await openRoom(page, room);
+
+  const message = page.getByRole("article").filter({ hasText: "Hold me to see what you can do" });
+  const text = message.getByText("Hold me to see what you can do");
+  // Where there's no mouse, a message's text can't be selected, so holding it doesn't select it.
+  expect(await message.evaluate((article) => getComputedStyle(article).userSelect || getComputedStyle(article).webkitUserSelect)).toBe("none");
+  const finger = { pointerType: "touch", pointerId: 9, isPrimary: true };
+  await text.dispatchEvent("pointerdown", finger);
+  const more = page.getByRole("group", { name: "More actions" });
+  await expect(more.getByRole("button")).toHaveText(["Quote", "Copy text", "Copy link", "Get notified about new replies", /^Block /, "Report message"]);
+  await expect(more.getByRole("button", { name: "Quote" })).toBeFocused();
+  await expect(page.getByRole("group", { name: "Message actions" }).getByRole("button", { name: "Thumbs up" })).toBeVisible();
+  // The click a phone may end a hold with leaves them open.
+  await text.dispatchEvent("pointerup", finger);
+  await text.dispatchEvent("click", { detail: 1 });
+  await expect(more).toBeVisible();
+  await screenIsFine();
+
+  await page.getByRole("heading", { level: 1 }).tap();
+  await expect(more).toBeHidden();
+  await expect(message.getByRole("button", { name: "Message options" })).toHaveAttribute("aria-expanded", "false");
+});
+
+test("a finger held still on a message opens its actions without selecting its text, and they stay as it lifts", async ({ page, room, participant, browserName }) => {
+  test.skip(browserName !== "chromium", "The finger holds through Chromium's DevTools, which WebKit hasn't");
+  const ada = await participant("Ada");
+  await ada.say("Hold me still for a moment");
+  await openRoom(page, room);
+
+  // Playwright's touchscreen only taps, so the finger goes down and lifts through DevTools.
+  const cdp = await page.context().newCDPSession(page);
+  const message = page.getByRole("article").filter({ hasText: "Hold me still for a moment" });
+  const text = (await message.getByText("Hold me still for a moment").boundingBox())!;
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: text.x + text.width / 2, y: text.y + text.height / 2 }] });
+  const more = page.getByRole("group", { name: "More actions" });
+  await expect(more).toBeVisible();
+  // Long enough for the phone's own long press, whose menu and selection the page stops.
+  await page.waitForTimeout(1000);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await page.waitForTimeout(300);
+  await expect(more).toBeVisible();
+  expect(await page.evaluate(() => getSelection()?.toString() ?? "")).toBe("");
 });
 
 test("tapping Message options again closes the actions", async ({ page, room, participant }) => {
@@ -109,7 +170,7 @@ test("tapping anywhere else closes the actions, so only one message has them ope
   await expect(actions).toHaveCount(0);
 });
 
-test("your own messages can be edited on a phone", async ({ page, room, screenIsFine }) => {
+test("your own messages can be edited and deleted on a phone", async ({ page, room, screenIsFine }) => {
   await openRoom(page, room);
   const composer = editorField(page, "Write a message");
   await composer.tap();
@@ -137,6 +198,20 @@ test("your own messages can be edited on a phone", async ({ page, room, screenIs
   await edit.tap();
   await message.getByRole("button", { name: "Close editor and discard changes" }).tap();
   await expect(field).toBeHidden();
+
+  // Delete message is in More actions, as with a mouse.
+  await message.getByRole("button", { name: "Message options" }).tap();
+  await page.getByRole("group", { name: "Message actions" }).getByRole("button", { name: "More actions" }).tap();
+  const remove = page.getByRole("group", { name: "More actions" }).getByRole("button", { name: "Delete message" });
+  await screenIsFine();
+
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await remove.tap();
+  await expect(remove).toBeVisible();
+
+  page.once("dialog", (dialog) => dialog.accept());
+  await remove.tap();
+  await expect(message).toHaveCount(0);
 });
 
 test("a snippet written on a phone shows its text in its message, folded behind Show more, and fits the phone", async ({ page, room, screenIsFine }) => {

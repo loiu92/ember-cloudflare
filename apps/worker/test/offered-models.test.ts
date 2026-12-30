@@ -1,11 +1,27 @@
 import { ASSISTANT_ID, type Message, type NewWorkspace, type RoomId, type WorkspaceSettings } from "@ember/protocol";
-import { ASSISTANT_MODELS, MODEL_REFUSED, MODELS_FILE_VERSION, SUGGESTED_MODEL, WEB_SEARCHES_PER_ANSWER, type AssistantSaved, type OfferedModel, type OfferedModels, type WebSearchChanged } from "@ember/protocol/assistant";
+import {
+  ASSISTANT_MODELS,
+  MODEL_REFUSED,
+  MODELS_FILE_VERSION,
+  SUGGESTED_MODEL,
+  WEB_SEARCHES_PER_ANSWER,
+  type AssistantSaved,
+  type OfferedModel,
+  type OfferedModels,
+  type WebSearchChanged,
+} from "@ember/protocol/assistant";
 import type { AgentAnswer, NewAgent } from "@ember/protocol/agents";
 import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NOTES, PICKED_MODEL_NOTES } from "../src/assistant/answers";
 import { SEARCH_TOKEN_REFUSED } from "../src/assistant/gateway";
-import { MODELS_FILE_RETRY_MS, OFFERED_FRESH_MS, thinkingLevelsIn, WORKERS_AI_TOKEN_REFUSED, workersAiModelOf } from "../src/assistant/offered";
+import {
+  MODELS_FILE_RETRY_MS,
+  OFFERED_FRESH_MS,
+  thinkingLevelsIn,
+  WORKERS_AI_TOKEN_REFUSED,
+  workersAiModelOf,
+} from "../src/assistant/offered";
 import { API_TOKEN_NEEDED } from "../src/assistant/settings";
 import { addKeptModels, agentWithKeptModel, api, apiWith, connect, cookieOf, freshDeploy, post, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Client, type Session } from "./support";
 
@@ -687,9 +703,9 @@ describe("Workers AI's models", () => {
       await post(client, `<p>${mention} hello?</p>`);
       await nextAnswer(client);
       client.close();
-      // The only tool it's given is the room's search, which Ember runs.
+      // The only tools it's given are those that read the room, which Ember runs.
       const given = requests.map(({ body }) => (body?.tools as Array<{ type: string; name?: string }> | undefined)?.map(({ type, name }) => [type, name]));
-      expect(given).toEqual([[["function", "search_messages"]]]);
+      expect(given).toEqual([[["function", "search_messages"], ["function", "read_room"], ["function", "read_thread"]]]);
     });
   });
 });
