@@ -2,13 +2,13 @@ import type { DirectoryUser, Message, User } from "@ember/protocol";
 import { MAX_REPORT_NOTE_LENGTH } from "@ember/protocol/reports";
 import { bodyFromPlainText } from "@ember/richtext/dom";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BlockingContext, type Blocking } from "@/hooks/use-blocking";
 import { PeopleContext, type People } from "@/hooks/use-directory";
 import type { ReportTarget } from "@/hooks/use-reporting";
-import { administratorsNamed, blockOffer, GONE, NOT_REPORTED, ReportDialog, REPORTED } from "./report-dialog";
-import userEvent from "@testing-library/user-event";
+import { administratorsNamed, blockOffer, GONE, NOT_REPORTED, REPORTED, ReportDialog } from "./report-dialog";
 
 const ada: User = { id: "ada", name: "Ada Lovelace" };
 // The message names Grace as she was when she wrote it, and the directory as she is now.
@@ -137,10 +137,10 @@ describe("Report", () => {
     expect(within(dialog()).getByRole("button", { name: "Done" })).toHaveFocus();
   });
 
-  it("reports someone for their name, picture or bio, asking why them", async () => {
+  it("reports someone for their name, picture, bio or website, asking why them", async () => {
     const fetched = reported();
     const { user } = await openReport(OF_GRACE);
-    expect(screen.getByRole("dialog", { name: "Report Grace Hopper" })).toHaveAccessibleDescription("For their name, picture or bio. Nobody is told who reported them.");
+    expect(screen.getByRole("dialog", { name: "Report Grace Hopper" })).toHaveAccessibleDescription("For their name, picture, bio or website. Nobody is told who reported them.");
     expect(within(dialog()).getByRole("group", { name: "Why are you reporting them?" })).toBeInTheDocument();
     await report(user, "Something else");
     expect(fetched).toHaveBeenCalledExactlyOnceWith("/api/users/grace/report", expect.objectContaining({ method: "POST", body: JSON.stringify({ reason: "other", note: "" }) }));

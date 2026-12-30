@@ -1,5 +1,5 @@
 import type { CDPSession, Page } from "@playwright/test";
-import { expect, test as app } from "../../fixtures";
+import { test as app, expect } from "../../fixtures";
 import { auditScreen } from "./audits";
 
 /** Safe-area insets in CSS px, as `env(safe-area-inset-*)` reports them. */
@@ -42,11 +42,11 @@ export const test = app.extend<MobileOptions & { screenIsFine: (options?: { dens
 export { expect };
 
 /**
- * Your own reactions, which are 28.8px pills, and the avatars in everyone's sit in running content, as
- * on Slack and Discord, so they get WCAG 2.5.8's 24px floor instead of 44px; at 44px they would double
- * the height of every message with reactions.
+ * Reactions, which are 32px pills on touch screens, sit in running content, as on Slack and Discord, so
+ * they get WCAG 2.5.8's 24px floor instead of 44px; at 44px they would double the height of every message
+ * with reactions.
  */
-export const REACTION_PILLS = "[aria-label=Reactions] :is(button, a)";
+export const REACTION_PILLS = "[aria-label=Reactions] button";
 
 /**
  * Switches keep Campfire's size, 42 by 24.5px at the 14px they're set to on phones, which WCAG 2.5.8's

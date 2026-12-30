@@ -1,6 +1,7 @@
 import { SIGN_IN_LIMITED, type Directory } from "@ember/protocol";
 import type { Page } from "@playwright/test";
-import { ADMINISTRATOR, editorField, expect, newAddress, signInAsAdministrator, test, useOwnAddress } from "../../fixtures";
+import { expect, test } from "../../fixtures";
+import { ADMINISTRATOR, editorField, newAddress, signInAsAdministrator, useOwnAddress } from "../../fixtures";
 import { join } from "./fixtures";
 
 /** The sign-in page's heading, which names the workspace, which another test here may have renamed. */
@@ -20,6 +21,8 @@ test.describe("Make or revoke administrators", () => {
     const grace = await join(browser, baseURL!, await page.getByRole("textbox", { name: "Share to invite more people" }).inputValue(), name);
     const rail = grace.getByRole("navigation", { name: "Workspace" });
     await rail.getByRole("link", { name: "Workspace" }).click();
+    // Community settings shows its links while it loads, then draws them again once it has, losing a click that comes as it does.
+    await expect(grace).toHaveTitle("Community settings");
     await grace.getByRole("link", { name: "Membership" }).click();
     const gracesPeople = grace.getByRole("region", { name: "Membership" });
     await expect(gracesPeople.getByRole("list", { name: "Members" }).getByRole("listitem").filter({ hasText: name })).toBeVisible();

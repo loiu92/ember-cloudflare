@@ -1,5 +1,30 @@
-import { isMessageTooLong, isReservedName, isRoomId, MAX_SHARED_ORDER, MAX_USER_NAME_LENGTH, MESSAGE_TOO_LONG, NAME_RESERVED, type Card, type DirectoryUser, type RoomId, type User } from "./index.ts";
-import { ANSWER_LENGTHS, INSTRUCTIONS_TOO_LONG, LEVELS_REFUSED, MAX_INSTRUCTIONS_LENGTH, MODEL_REFUSED, modelOf, THINKING_LEVELS, type AnswerLength, type AnswerLevels, type ModelFormat, type ThinkingLevel, type WebTool } from "./assistant.ts";
+import {
+  isMessageTooLong,
+  isReservedName,
+  isRoomId,
+  MAX_SHARED_ORDER,
+  MAX_USER_NAME_LENGTH,
+  MESSAGE_TOO_LONG,
+  NAME_RESERVED,
+  type Card,
+  type DirectoryUser,
+  type RoomId,
+  type User,
+} from "./index.ts";
+import {
+  ANSWER_LENGTHS,
+  INSTRUCTIONS_TOO_LONG,
+  LEVELS_REFUSED,
+  MAX_INSTRUCTIONS_LENGTH,
+  MODEL_REFUSED,
+  modelOf,
+  THINKING_LEVELS,
+  type AnswerLength,
+  type AnswerLevels,
+  type ModelFormat,
+  type ThinkingLevel,
+  type WebTool,
+} from "./assistant.ts";
 import { parseTemplate } from "./prompts.ts";
 
 // AI agents, which administrators make beside @ember on the AI assistant tab of workspace settings,
@@ -65,8 +90,8 @@ export interface AvailableAgents {
 /**
  * An agent as its page shows it: as the tab lists it, with its instructions and what Ember adds around
  * them, the format its model took its test question in, how much it thinks and how long it answers, the
- * levels of thinking its model takes, whether an administrator uploaded its avatar, and who last changed
- * it, and when.
+ * levels of thinking its model takes, whether an administrator uploaded its avatar and whether that was
+ * resized, and who last changed it, and when.
  */
 export interface AgentSettings extends Agent {
   instructions: string;
@@ -78,6 +103,11 @@ export interface AgentSettings extends Agent {
   thinkingLevels: ThinkingLevel[] | null;
   /** Whether an administrator uploaded its avatar, which `DELETE /api/account/agents/<id>/avatar` takes away. */
   avatar: boolean;
+  /**
+   * Whether its uploaded avatar was resized, which only one of a type Campfire resizes is, and so shows, and
+   * inverts in dark mode where it's asked to: one that wasn't, such as an SVG, shows the bot picture.
+   */
+  avatarResized: boolean;
   changedBy: User;
   changedAt: string;
 }
@@ -127,6 +157,8 @@ export interface NewAgent {
   /** Who can ask it, or left out for everyone. */
   access?: AgentAccess;
   rooms: RoomId[] | null;
+  /** Whether its uploaded avatar inverts its colors in dark mode. Left out for false. */
+  avatarInvertDark?: boolean;
 }
 
 /** What `PATCH /api/account/agents/<id>` changes, as the agent's page saves it: any of what New agent takes. What's left out stays as it is. */
@@ -137,7 +169,7 @@ export type AgentChanges = Partial<NewAgent>;
  * that's saved, as Try it sends it: the agent as its page sets it up, saved or not, but for what it does,
  * who can ask it and its rooms, which it doesn't answer by, and the question to ask it.
  */
-export interface AgentTrial extends Omit<NewAgent, "description" | "access" | "rooms"> {
+export interface AgentTrial extends Omit<NewAgent, "description" | "access" | "rooms" | "avatarInvertDark"> {
   question: string;
 }
 
@@ -153,7 +185,7 @@ export interface AgentTrialAnswer {
 }
 
 /** A field of an agent's page, which a refusal can be about. */
-export type AgentField = "name" | "description" | "instructions" | "promptTemplate" | "model" | "levels" | "webSearch" | "access" | "rooms" | "question";
+export type AgentField = "name" | "description" | "instructions" | "promptTemplate" | "model" | "levels" | "webSearch" | "access" | "rooms" | "avatarInvertDark" | "question";
 
 /** Why what an agent's page sent is refused, on the field it's about. */
 export interface AgentRefusal {
@@ -190,6 +222,7 @@ export const INSTRUCTIONS_NEEDED = "Give it instructions: its task, how to go ab
 export const WEB_SEARCH_UNSAID = "Say whether it searches the web.";
 export const ACCESS_REFUSED = "Say who can ask it: everyone, administrators, or administrators in their direct messages with it.";
 export const ROOMS_REFUSED = "Choose rooms open to everyone, or every one.";
+export const AGENT_AVATAR_INVERT_DARK_REFUSED = "Invert in dark mode must be true or false.";
 export const QUESTION_NEEDED = "Ask it something.";
 
 /**
@@ -199,8 +232,8 @@ export const QUESTION_NEEDED = "Ask it something.";
  * Ember takes (`MAX_INSTRUCTIONS_LENGTH`), what Ember adds around them a template Ember takes, or null
  * for its own (`parseTemplate`), a model one's ID, which needn't be one Ember offers, as an agent may
  * keep the one it has (`changeAgent`), levels ones the dials have, who can ask it one of `AGENT_ACCESS`,
- * and rooms a list of rooms' IDs, each once, or null for every open room. Text is saved without the
- * spaces around it.
+ * rooms a list of rooms' IDs, each once, or null for every open room, and `avatarInvertDark` true or
+ * false. Text is saved without the spaces around it.
  */
 export function parseAgentChanges(data: unknown): AgentChanges | AgentRefusal {
   const given = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
@@ -253,6 +286,10 @@ export function parseAgentChanges(data: unknown): AgentChanges | AgentRefusal {
     if (rooms === undefined) return { error: ROOMS_REFUSED, field: "rooms" };
     changes.rooms = rooms;
   }
+  if (given.avatarInvertDark !== undefined) {
+    if (typeof given.avatarInvertDark !== "boolean") return { error: AGENT_AVATAR_INVERT_DARK_REFUSED, field: "avatarInvertDark" };
+    changes.avatarInvertDark = given.avatarInvertDark;
+  }
   return changes;
 }
 
@@ -284,7 +321,7 @@ export function parseNewAgent(data: unknown): NewAgent | AgentRefusal {
  */
 export function parseAgentTrial(data: unknown): AgentTrial | AgentRefusal {
   const given = typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>) : {};
-  const { description: _, rooms: __, access: ___, question: asked, ...setup } = given;
+  const { description: _, rooms: __, access: ___, avatarInvertDark: ____, question: asked, ...setup } = given;
   const agent = parseAgentChanges(setup);
   if ("error" in agent) return agent;
   const { name, instructions, promptTemplate = null, model, thinking, length, webSearch } = agent;

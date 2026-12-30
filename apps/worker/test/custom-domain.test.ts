@@ -1,4 +1,17 @@
-import { CUSTOM_DOMAIN_NOT_A_HOST, NOT_A_CUSTOM_DOMAIN, type Account, type Bootstrap, type BotAnswer, type BotSettings, type CustomDomainCheck, type CustomDomainLookup, type EmberAddresses, type NewWorkspace, type RoomId, type WorkspaceSettings } from "@ember/protocol";
+import {
+  CUSTOM_DOMAIN_NOT_A_HOST,
+  NOT_A_CUSTOM_DOMAIN,
+  type Account,
+  type BotAnswer,
+  type CustomDomainCheck,
+  type CustomDomainLookup,
+  type BotSettings,
+  type Bootstrap,
+  type EmberAddresses,
+  type NewWorkspace,
+  type RoomId,
+  type WorkspaceSettings,
+} from "@ember/protocol";
 import { env, exports } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cantGoBackTo, cantUse, NOT_THIS_ADDRESS, PROBE_ANSWER_HEADER } from "../src/custom-domain";
@@ -18,7 +31,7 @@ const DEPLOYED = "ember.kro.workers.dev";
 const CHROME_ON_A_MAC = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36";
 
 /** A new workspace as pages show it, with the custom domain `customDomain`. */
-const withDomain = (customDomain: string | null): Account => ({ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, logo: null, customDomain, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true });
+const withDomain = (customDomain: string | null): Account => ({ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" });
 
 /** Sets Ember up with Ada as its administrator, signed in. */
 async function setUp(): Promise<Session> {

@@ -1,18 +1,25 @@
-import { AVATAR_TOO_LARGE, JOINING_PROBLEMS, MAX_AVATAR_SIZE, MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, PASSWORD_TOO_LONG, SIGN_UP_FULL, SIGN_UP_LIMITED, signInSaying, TURNSTILE_FAILED, type Bootstrap } from "@ember/protocol";
+import {
+  AVATAR_TOO_LARGE,
+  JOINING_PROBLEMS,
+  MAX_AVATAR_SIZE,
+  MAX_PASSWORD_LENGTH,
+  MIN_PASSWORD_LENGTH,
+  PASSWORD_TOO_LONG,
+  SIGN_UP_FULL,
+  SIGN_UP_LIMITED,
+  TURNSTILE_FAILED,
+  signInSaying,
+  type Bootstrap,
+} from "@ember/protocol";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AccountContext } from "@/hooks/use-account";
 import { loadPage } from "@/lib/page";
 import { CHROME_MAC } from "@/test-platforms";
 import { fakeTurnstile } from "@/test-turnstile";
-import { JoinPage, TURNSTILE_UNAVAILABLE } from "./join-page";
-import userEvent from "@testing-library/user-event";
-
-
-
-
-
 import avatarPlaceholder from "./avatar-placeholder.svg";
+import { JoinPage, TURNSTILE_UNAVAILABLE } from "./join-page";
 
 vi.mock("@/lib/page", () => ({ loadPage: vi.fn() }));
 vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })) }));
@@ -24,10 +31,11 @@ const workspace: Omit<Bootstrap, "user"> = {
   setupPlaceholders: { name: "Kevin Rose", emailAddress: "kevin@kevinrose.com" },
   guestSignIn: false,
   signInWithMemberful: false,
+  memberfulCodes: false,
   signInWithSso: null,
   turnstileSiteKey: null,
   passwordResetCodes: false,
-  account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true },
+  account: { name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
   version: "0.1",
   vapidPublicKey: null,
   platform: CHROME_MAC,

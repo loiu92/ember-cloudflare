@@ -54,6 +54,20 @@ describe("Initials avatars", () => {
     expect(result.current.loaded).toBe(true);
   });
 
+  it("has settled once a load has come or failed, though one that failed leaves it unloaded", async () => {
+    const failed = renderHook(() => useDirectory()).result;
+    expect(failed.current.settled).toBe(false);
+    server.down = true;
+    // Rejecting inside act would leave its update unrendered, as act renders only once its callback resolves.
+    await act(() => expect(failed.current.reload()).rejects.toThrow("Failed to fetch"));
+    expect(failed.current).toMatchObject({ loaded: false, settled: true });
+
+    server.down = false;
+    const came = renderHook(() => useDirectory()).result;
+    await reload(came);
+    expect(came.current).toMatchObject({ loaded: true, settled: true });
+  });
+
   it("keeps the people it has while the server says they're current, and takes them again when they change", async () => {
     const { result } = renderHook(() => useDirectory());
     await reload(result);
@@ -154,17 +168,6 @@ describe("Make or revoke administrators", () => {
   });
 });
 
-describe("Groups", () => {
-  it("lists the workspace's groups by id once a load has brought them", async () => {
-    const { result } = renderHook(() => useDirectory());
-    expect(result.current.groups.size).toBe(0);
-    Object.assign(server, { groups: [design], version: 2 });
-    await reload(result);
-    expect(result.current.groups.get(design.id)).toEqual(design);
-    expect(result.current.loaded).toBe(true);
-  });
-});
-
 describe("AI agents kept to administrators' direct messages", () => {
   const scout: DirectoryUser = { id: "u3", name: "Scout", bio: null, role: "bot", status: "active", avatarUrl: "/users/u3.ghi/avatar?v=20261115120000", agent: true };
 
@@ -200,5 +203,16 @@ describe("AI agents kept to administrators' direct messages", () => {
       await loaded;
     });
     expect([...result.current.people.keys()]).toEqual(["u1"]);
+  });
+});
+
+describe("Groups", () => {
+  it("lists the workspace's groups by id once a load has brought them", async () => {
+    const { result } = renderHook(() => useDirectory());
+    expect(result.current.groups.size).toBe(0);
+    Object.assign(server, { groups: [design], version: 2 });
+    await reload(result);
+    expect(result.current.groups.get(design.id)).toEqual(design);
+    expect(result.current.loaded).toBe(true);
   });
 });

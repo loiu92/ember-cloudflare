@@ -1,10 +1,11 @@
 import { avatarSvg, type DirectoryUser, type User, type UserGroup } from "@ember/protocol";
-import { displayBody, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent } from "@ember/richtext/dom";
-import { render, screen, within } from "@testing-library/react";
+import { displayBody, OPENGRAPH_EMBED_CONTENT_TYPE, previewContent, ROOM_MENTION_CONTENT_TYPE } from "@ember/richtext/dom";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GroupsContext, PeopleContext, type Groups, type People } from "@/hooks/use-directory";
+import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { marksFor } from "@/lib/search";
 import { MessageBody } from "./message-body";
 import { SearchMarks } from "./search-marks";
@@ -211,6 +212,61 @@ describe("How mentions look", () => {
     expect(mention(new Map(), [{ id: grace.id, name: "" }]).innerHTML).toBe("<p>Hi ☒!</p>");
   });
 
+  it("shows @here and @channel by their names, in semibold as a person's name is in a mention of them", () => {
+    const special = (name: string) => `<action-text-attachment content-type="application/vnd.campfire.mention" sgid="${name}"></action-text-attachment>`;
+    expect(mention(new Map(), [], `<p>${special("here")} and ${special("channel")}: standup!</p>`).innerHTML).toBe(
+      '<p><span class="font-semibold">@here</span> and <span class="font-semibold">@channel</span>: standup!</p>',
+    );
+  });
+});
+
+/** A stored mention of room `roomId`. */
+const roomMention = (roomId: string) => `<action-text-attachment content-type="${ROOM_MENTION_CONTENT_TYPE}" sgid="${roomId}"></action-text-attachment>`;
+
+/** Shows `body` to someone in `rooms`, or before their sidebar has loaded, returning its content. */
+function mentioningRooms(rooms: Rooms | null, body: string) {
+  const { container } = render(
+    <RoomsContext value={rooms}>
+      <MessageBody nodes={shown(body)} mentions={[]} />
+    </RoomsContext>,
+  );
+  return container.querySelector(".message-content")!;
+}
+
+describe("How mentions of rooms look", () => {
+  const rooms: Rooms = new Map([["otters", { id: "otters", kind: "open", name: "Otter Pond", icon: null }]]);
+
+  it("names a room the reader's in after a #, linking to it, and opens it in place", async () => {
+    const content = mentioningRooms(rooms, `<p>See ${roomMention("otters")} today</p>`);
+    expect(content).toHaveTextContent("See #Otter Pond today");
+    const link = screen.getByRole("link", { name: "#Otter Pond" });
+    expect(link).toHaveAttribute("href", "/rooms/otters");
+    expect(link).not.toHaveAttribute("target");
+    await userEvent.click(link);
+    expect(location.pathname).toBe("/rooms/otters");
+  });
+
+  it("shows a room the reader isn't in as a lock and private room, linking nowhere", () => {
+    const content = mentioningRooms(rooms, `<p>See ${roomMention("secret")}</p>`);
+    expect(content).toHaveTextContent("See private room");
+    expect(content).not.toHaveTextContent("secret");
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(content.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("names the room without a link of its own inside a link, as a link can't hold another", () => {
+    mentioningRooms(rooms, `<p><a href="https://example.com">Notes from ${roomMention("otters")}</a></p>`);
+    expect(screen.getAllByRole("link")).toEqual([screen.getByRole("link", { name: "Notes from #Otter Pond" })]);
+  });
+
+  it("shows only the # until the sidebar has said which rooms the reader's in", () => {
+    expect(mentioningRooms(null, `<p>See ${roomMention("otters")}</p>`).innerHTML).toBe("<p>See #</p>");
+  });
+
+  it("shows ☒ for a mention that names no room", () => {
+    expect(mentioningRooms(rooms, `<p>See <action-text-attachment content-type="${ROOM_MENTION_CONTENT_TYPE}"></action-text-attachment></p>`).innerHTML).toBe("<p>See ☒</p>");
+  });
+
   it("shows a group's mention as its name, over a title naming everyone it stands for", () => {
     const body = `<p>Hi <action-text-attachment content-type="application/vnd.campfire.group-mention" sgid="group-${design.id}"></action-text-attachment>!</p>`;
     const shown = renderGroups(body, new Map([[design.id, design]]), people);
@@ -294,29 +350,65 @@ function preview(details: Parameters<typeof previewContent>[0]): string {
 describe("Link previews in messages", () => {
   const basecamp = { href: "https://basecamp.com/", url: "https://basecamp.com/og.png", filename: "Basecamp", description: "Calm, at https://basecamp.com/calm" };
 
-  it("shows a preview as a card: its title linking to the page in a new tab, its description, and its image, loaded without a referrer", () => {
+  /** The image of the page a card in `content` is of, or of the site it's on, by its address. */
+  const image = (content: HTMLElement, src: string) => content.querySelector<HTMLImageElement>(`img[src="${src}"]`)!;
+
+  it("shows a preview as a card: its title linking to the page in a new tab, its description, its site, and its image, loaded without a referrer", () => {
     const content = show(`<p>Look</p>${preview(basecamp)}`);
     const title = within(content).getByRole("link", { name: "Basecamp" });
     expect(title).toHaveAttribute("href", "https://basecamp.com/");
     expect(title).toHaveAttribute("target", "_blank");
     expect(within(content).getByRole("link", { name: "https://basecamp.com/calm" })).toHaveAttribute("href", "https://basecamp.com/calm");
-    const image = content.querySelector("img")!;
-    expect(image).toHaveAttribute("src", "https://basecamp.com/og.png");
-    expect(image).toHaveAttribute("alt", "");
-    expect(image).toHaveAttribute("loading", "lazy");
-    // So the page's site doesn't learn which Ember shows it.
-    expect(image).toHaveAttribute("referrerpolicy", "no-referrer");
+    expect(content).toHaveTextContent("basecamp.com");
+    for (const src of ["https://basecamp.com/og.png", "https://basecamp.com/favicon.ico"]) {
+      const shown = image(content, src);
+      expect(shown).toHaveAttribute("alt", "");
+      expect(shown).toHaveAttribute("loading", "lazy");
+      // So the page's site doesn't learn which Ember shows it.
+      expect(shown).toHaveAttribute("referrerpolicy", "no-referrer");
+    }
   });
 
-  it("shows an X avatar small and round", () => {
-    const content = show(preview({ href: "https://twitter.com/dhh/status/1", url: "https://pbs.twimg.com/profile_images/1/dhh.jpg", filename: "DHH" }));
-    expect(content.querySelector("img")!.parentElement).toHaveClass("size-[2lh]", "rounded-full");
+  it("names the page's site by its host without www., and by its icon until the site turns out to have none", () => {
+    const content = show(preview({ ...basecamp, href: "https://www.basecamp.com/pricing" }));
+    expect(content).toHaveTextContent(/^BasecampCalm, at https:\/\/basecamp.com\/calmbasecamp.com$/);
+    const icon = image(content, "https://www.basecamp.com/favicon.ico");
+    fireEvent.error(icon);
+    expect(icon).not.toBeInTheDocument();
+    expect(content).toHaveTextContent(/basecamp.com$/);
   });
 
-  it("shows the title as text when the preview has no link, or is in one", () => {
-    const content = show(`${preview({ filename: "Free cookies" })}<a href="https://example.com/">${preview(basecamp)}</a>`);
+  it("takes a site's icon from the page's own origin, its port included", () => {
+    const content = show(preview({ ...basecamp, href: "https://basecamp.com:8443/calm" }));
+    expect(image(content, "https://basecamp.com:8443/favicon.ico")).toBeInTheDocument();
+    expect(content).toHaveTextContent(/basecamp.com$/);
+  });
+
+  it("opens the page from anywhere on the card, for a pointer only, as the title is the link a keyboard or screen reader reaches", () => {
+    const content = show(preview(basecamp));
+    const title = within(content).getByRole("link", { name: "Basecamp" });
+    // The title's link stretches over the card, under the description's links.
+    expect(title).toHaveClass("after:absolute", "after:inset-0");
+    expect(title.closest(".relative")).toHaveClass("@container", "rounded-[12px]");
+    expect(within(content).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["https://basecamp.com/", "https://basecamp.com/calm"]);
+    expect(image(content, "https://basecamp.com/og.png").closest("a")).toBeNull();
+  });
+
+  it("shows a card without a description shorter, and its image as tall", () => {
+    const content = show(preview({ ...basecamp, description: "" }));
+    const pageImage = image(content, "https://basecamp.com/og.png");
+    expect(pageImage).toHaveClass("size-20");
+    expect(pageImage.parentElement).toHaveClass("h-[82px]");
+    expect(content).toHaveTextContent(/^Basecampbasecamp.com$/);
+  });
+
+  it("shows the title and image unlinked when the preview has no link, or is in one", () => {
+    const content = show(`${preview({ filename: "Free cookies", url: "https://example.com/cookies.png" })}<a href="https://example.com/">${preview(basecamp)}</a>`);
     expect(content).toHaveTextContent("Free cookies");
     expect(within(content).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["https://example.com/", "https://basecamp.com/calm"]);
+    expect(image(content, "https://example.com/cookies.png").closest("a")).toBeNull();
+    expect(image(content, "https://basecamp.com/og.png").closest("a")).toHaveAttribute("href", "https://example.com/");
+    expect(within(content).getByText("Basecamp").closest("a")).toHaveAttribute("href", "https://example.com/");
   });
 
   it("shows only the preview of a message that's only its link", () => {

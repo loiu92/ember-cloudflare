@@ -1,4 +1,27 @@
-import { ROOM_PROTOCOL, roomSocketQuery, startingInvolvement, uploadPartPath, uploadsPath, workspaceSocketQuery, type ClientFrame, type DirectRoom, type Me, type Message, type Room, type RoomIconChoice, type RoomId, type RoomSocketParams, type ServerFrame, type SharedRoom, type StoredFile, type Upload, type User, type UserId, type WorkspaceServerFrame, type WorkspaceSocketParams } from "@ember/protocol";
+import {
+  ROOM_PROTOCOL,
+  roomSocketQuery,
+  startingInvolvement,
+  uploadPartPath,
+  uploadsPath,
+  workspaceSocketQuery,
+  type ClientFrame,
+  type DirectRoom,
+  type Me,
+  type Message,
+  type Room,
+  type RoomIconChoice,
+  type RoomId,
+  type RoomSocketParams,
+  type ServerFrame,
+  type SharedRoom,
+  type StoredFile,
+  type Upload,
+  type User,
+  type UserId,
+  type WorkspaceServerFrame,
+  type WorkspaceSocketParams,
+} from "@ember/protocol";
 import type { ModelFormat, ThinkingLevel } from "@ember/protocol/assistant";
 import { applyD1Migrations, evictDurableObject, reset, runInDurableObject, type D1Migration } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
@@ -6,10 +29,11 @@ import { expect, vi } from "vitest";
 import { ADDRESS_HEADER, AUTHORIZED_AT_HEADER, BANNED_HEADER, ROOM_HEADER, SESSION_HEADER, USER_HEADER, type ChatRoom } from "../src/chat-room";
 import { toBase64, toBase64url, urlsafeDecode64 } from "../src/encoding";
 import type { Env } from "../src/env";
+import worker from "../src/index";
 import { forgetNewestRelease } from "../src/releases";
 import { searchIndex } from "../src/search-index";
 import { workspace, type Workspace } from "../src/workspace";
-import worker from "../src/index";
+import type { WorkspaceStore } from "../src/workspace-store";
 
 export const origin = "https://ember.test";
 
@@ -39,7 +63,7 @@ export const apiWith = (changes: Partial<Env>, path: string, init: RequestInit<I
  * What Ember AI's settings say of @ember's avatar while it's Ember's flame, as it is until an
  * administrator uploads one: its address, at whichever version.
  */
-export const WITH_THE_FLAME = { avatarUrl: expect.stringMatching(/^\/users\/ember\.[\w-]+\/avatar\?v=\d{14}(?:&|$)/) as string, avatar: false };
+export const WITH_THE_FLAME = { avatarUrl: expect.stringMatching(/^\/users\/ember\.[\w-]+\/avatar\?v=\d{14}(?:&|$)/) as string, avatar: false, avatarResized: false };
 
 /** When the owner of the avatar at `avatarUrl` last changed, as its address says (`?v=`), so a later address has a larger one. */
 export const avatarVersionOf = (avatarUrl: string) => Number(new URL(avatarUrl, origin).searchParams.get("v"));
@@ -181,6 +205,66 @@ export async function cutOff(room: RoomId, calls: number[] = []): Promise<() => 
     runInDurableObject(roomStub(room), (instance: ChatRoom) => {
       (instance as unknown as { env: Env }).env = original!;
     });
+}
+
+/**
+ * Has the Workspace hold the next call room `room` makes to tell it what the room has logged until
+ * `release` is called, as a call can still be out while a busy room logs more, which waits for the call
+ * after it. `called` waits until the call has come.
+ */
+export async function holdNextCall(room: RoomId): Promise<{ called: () => Promise<void>; release: () => void }> {
+  let came = false;
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await runInDurableObject(workspaceStub(), (instance: Workspace) => {
+    const store = (instance as unknown as { store: WorkspaceStore }).store;
+    const apply = store.applyRoomEvents.bind(store);
+    store.applyRoomEvents = async (roomId, ...rest) => {
+      if (roomId === room) {
+        store.applyRoomEvents = apply;
+        came = true;
+        await released;
+      }
+      return apply(roomId, ...rest);
+    };
+  });
+  // Looked at again and again, since workerd can't wake a test from inside the Workspace.
+  return { called: () => vi.waitFor(() => expect(came).toBe(true), { interval: 2, timeout: 5000 }), release };
+}
+
+/** Waits until `done` says so, looking every few milliseconds, as a test or an object can't wake the other. */
+export async function until(done: () => boolean): Promise<void> {
+  while (!done()) await new Promise((resolve) => setTimeout(resolve, 5));
+}
+
+/**
+ * Holds each call of `method` of `prototype`'s objects as it begins, until the test lets them `go` on,
+ * with what waits until as many `calls` have `reached` it. The calls are made in a Durable Object's own
+ * context, and neither it nor the test goes on from the other's promises without taking its context, so
+ * each waits by looking.
+ */
+export function holding<T extends object>(prototype: T, method: keyof T & string): { reached: (calls?: number) => Promise<void>; go: () => void } {
+  let [arrived, gone] = [0, false];
+  const held = prototype[method] as (...args: unknown[]) => unknown;
+  vi.spyOn(prototype as Record<string, (...args: unknown[]) => unknown>, method).mockImplementation(async function (this: T, ...args: unknown[]) {
+    arrived++;
+    await until(() => gone);
+    return held.apply(this, args);
+  });
+  return { reached: (calls = 1) => until(() => arrived >= calls), go: () => void (gone = true) };
+}
+
+/** The same, but holding each call once it has its answer, rather than as it begins. */
+export function holdingAnswers<T extends object>(prototype: T, method: keyof T & string): { reached: (calls?: number) => Promise<void>; go: () => void } {
+  let [answered, gone] = [0, false];
+  const held = prototype[method] as (...args: unknown[]) => unknown;
+  vi.spyOn(prototype as Record<string, (...args: unknown[]) => unknown>, method).mockImplementation(async function (this: T, ...args: unknown[]) {
+    const answer = await held.apply(this, args);
+    answered++;
+    await until(() => gone);
+    return answer;
+  });
+  return { reached: (calls = 1) => until(() => answered >= calls), go: () => void (gone = true) };
 }
 
 /** How `ws` closes, once it does. */
@@ -338,6 +422,16 @@ export async function addKeptModels(...models: KeptModel[]): Promise<void> {
   const kept = models.map(({ thinkingLevels, ...model }) => ({ ...model, thinking_levels: thinkingLevels }));
   await workspaceSql("UPDATE accounts SET settings = json_set(settings, '$.assistant.models', json(?))", JSON.stringify([...others, ...kept]));
   await restartWorkspace();
+}
+
+/**
+ * Turns Welcome new members off as `administrator`, while Ember AI is on, for a test that watches what
+ * people's sockets hear, or what @ember posts, as people join, which @ember's welcome in general would
+ * add to (member-welcomes.test.ts).
+ */
+export async function withoutWelcomes(administrator: Session): Promise<void> {
+  const off = await api("/api/account/assistant", { method: "PATCH", headers: { Cookie: administrator.cookie }, body: JSON.stringify({ welcomes: false }) });
+  expect(off.status, await off.clone().text()).toBe(200);
 }
 
 /** Has the agent `agentId` answer with `model`, which Ember no longer offers, as an agent made before Ember stopped offering it does. */
@@ -545,6 +639,13 @@ export type WorkspaceSocket = Awaited<ReturnType<typeof openWorkspaceSocket>>;
 
 const ECDH = { name: "ECDH", namedCurve: "P-256" } as const;
 const encoder = new TextEncoder();
+
+/** Pauses `session`'s notifications for `ms` from now, as the rail's Pause notifications does, or resumes them with null. */
+export async function pauseNotifications(session: Session, ms: number | null): Promise<void> {
+  const until = ms === null ? null : new Date(Date.now() + ms).toISOString();
+  const response = await api("/api/users/me/notifications-pause", { method: "PUT", headers: { Cookie: session.cookie }, body: JSON.stringify({ until }) });
+  expect(response.status, await response.clone().text()).toBe(200);
+}
 
 /** A browser that has subscribed to pushes: its keys, as its subscription gives them, and what reads the pushes made for them. */
 export interface PushBrowser {

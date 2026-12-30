@@ -1,15 +1,17 @@
 import { createContext, useLayoutEffect, useRef, type ComponentType } from "react";
-import { BrainElectricity, Community, Group, Hashtag, Headset, Internet, Palette, Settings, Sparks } from "@/components/icons/iconoir";
+import { BrainElectricity, Community, Group, Hashtag, Headset, Internet, Mail, Palette, Settings, Sparks } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { BOTS_PATH, CUSTOM_STYLES_PATH, WORKSPACE_SETTINGS_PATH, type Route } from "@/hooks/use-route";
 import { cn } from "@/lib/utils";
+import { useInPageGrid } from "./page-grid";
+import type { SettingsNotification } from "./settings-notifications";
 
 // Community settings: the pages that set the workspace up share a layout whose column of links to them
 // takes the conversations' place, and workspace settings show one of their sections at a time, the one
-// the address's fragment names: General, Rooms and permissions, Membership, and User groups, where
-// administrators name groups of people a mention stands for, and Domain settings, where they give Ember
-// a custom domain, AI assistant, where they set up Ember AI and its agents, whose pages are part of it,
-// and Huddles, where they turn huddles on.
+// the address's fragment names: General, Rooms and permissions, Membership, Domain settings, where
+// administrators give Ember a custom domain, Email, where they configure how Ember sends email, AI
+// assistant, where they set up Ember AI and its agents, whose pages are part of it, and Hangs, where
+// they turn hangs on.
 
 /** The sections of community settings, by their ids. */
 export type SettingsSection =
@@ -18,9 +20,10 @@ export type SettingsSection =
   | "membership-settings"
   | "user-groups-settings"
   | "domain-settings"
+  | "email-settings"
   | "chat-bots"
   | "assistant-settings"
-  | "huddles-settings"
+  | "hangs-settings"
   | "custom-styles";
 
 const WORKSPACE_SECTIONS = [
@@ -29,8 +32,9 @@ const WORKSPACE_SECTIONS = [
   "membership-settings",
   "user-groups-settings",
   "domain-settings",
+  "email-settings",
   "assistant-settings",
-  "huddles-settings",
+  "hangs-settings",
 ] as const;
 
 /** Workspace settings' own sections, which `/account/edit` shows one at a time. */
@@ -39,9 +43,12 @@ export type WorkspaceSection = (typeof WORKSPACE_SECTIONS)[number];
 /** The address of one of workspace settings' sections. */
 export const workspaceSectionPath = (section: WorkspaceSection) => `${WORKSPACE_SETTINGS_PATH}#${section}`;
 
+/** The sections' fragments from before they were renamed, which links made then still name. */
+const RENAMED_SECTIONS: Readonly<Record<string, WorkspaceSection>> = { "#huddles-settings": "hangs-settings" };
+
 /** The section of workspace settings an address's fragment shows: the first, unless it names another. */
 export function workspaceSectionOf(hash: string): WorkspaceSection {
-  return WORKSPACE_SECTIONS.find((section) => `#${section}` === hash) ?? "community-settings";
+  return WORKSPACE_SECTIONS.find((section) => `#${section}` === hash) ?? RENAMED_SECTIONS[hash] ?? "community-settings";
 }
 
 /** The section of community settings a page is part of, or null for any other page. */
@@ -79,6 +86,8 @@ export interface SettingsPlace {
   administrator: boolean;
   openReports?: number;
   reportsHeard?: number;
+  /** System updates and configuration warnings for administrators across community settings. */
+  notifications?: readonly SettingsNotification[];
 }
 
 /** What says how many reports are open: Membership's count, and the rail's dot on Admin. */
@@ -104,9 +113,10 @@ const LINKS: SectionLink[] = [
 const ADMINISTRATOR_LINKS: SectionLink[] = [
   { section: "user-groups-settings", href: workspaceSectionPath("user-groups-settings"), icon: Community, label: "User groups" },
   { section: "domain-settings", href: workspaceSectionPath("domain-settings"), icon: Internet, label: "Domain settings" },
+  { section: "email-settings", href: workspaceSectionPath("email-settings"), icon: Mail, label: "Email" },
   { section: "chat-bots", href: BOTS_PATH, icon: BrainElectricity, label: "Chat bots" },
   { section: "assistant-settings", href: workspaceSectionPath("assistant-settings"), icon: Sparks, label: "AI assistant" },
-  { section: "huddles-settings", href: workspaceSectionPath("huddles-settings"), icon: Headset, label: "Huddles" },
+  { section: "hangs-settings", href: workspaceSectionPath("hangs-settings"), icon: Headset, label: "Hangs" },
   { section: "custom-styles", href: CUSTOM_STYLES_PATH, icon: Palette, label: "Custom styles" },
 ];
 
@@ -124,19 +134,19 @@ const LINK = cn(
 
 /** Membership's count: a pill in ink after its label, as Activity counts what's unread, and at 500px and below a badge on its icon's corner. */
 const COUNT = cn(
-  "ms-auto min-w-5 rounded-full bg-foreground px-1.5 text-center text-[11px] leading-5 font-semibold text-background max-md:ms-0",
+  "ms-auto min-w-5 rounded-full bg-badge px-1.5 text-center text-[11px] leading-5 font-semibold text-badge-foreground max-md:ms-0",
   "upto-500px:absolute upto-500px:top-1 upto-500px:start-[calc(50%+3px)] upto-500px:min-w-[17px] upto-500px:px-[3px] upto-500px:text-[10px] upto-500px:leading-[17px]",
 );
 
 /**
  * The links to community settings' sections, the current one marked: a 244px column beside the page,
  * or at 900px and below, a strip under the header that scrolls sideways when they don't all fit, keeping
- * the current one in view. User groups, Domain settings, Chat bots, AI assistant, Huddles and Custom
- * styles are for administrators alone.
- * the current one in view. Domain settings, Chat bots, AI assistant, Huddles and Custom styles are for
- * administrators alone, and Membership counts their open reports, whose list it holds.
+ * the current one in view. Domain settings, Email, Chat bots, AI assistant, Hangs and Custom styles are
+ * for administrators alone, and Membership counts their open reports, whose list it holds.
  */
 export function SettingsNavigation({ section, administrator, openReports = 0 }: SettingsPlace) {
+  // A theme's card takes in its column.
+  useInPageGrid("navigation");
   const navigation = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const strip = navigation.current;
@@ -146,6 +156,7 @@ export function SettingsNavigation({ section, administrator, openReports = 0 }: 
     <nav
       ref={navigation}
       aria-label="Community settings"
+      data-page="navigation"
       className={cn(
         "min-h-0 overflow-y-auto border-r bg-background px-4 py-9",
         "max-md:flex max-md:gap-1.5 max-md:overflow-x-auto max-md:border-r-0 max-md:border-b max-md:py-2 max-md:pr-[max(12px,env(safe-area-inset-right))] max-md:pl-[max(12px,env(safe-area-inset-left))]",

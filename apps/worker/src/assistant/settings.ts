@@ -1,5 +1,37 @@
 import { ASSISTANT_NAME } from "@ember/protocol";
-import { accountIdOf, ASSISTANT_FORBIDDEN, ASSISTANT_OFF, cannotSearchWith, DEFAULT_MODEL_KEPT, formatOf, MODEL_NOT_LISTED, MODEL_REFUSED, modelName, modelOf, MODELS_FULL, parseAssistantChanges, parseAssistantKeys, parseAssistantSetup, parseNewAssistantModel, parseWebSearchChange, parseYourAssistantChanges, searchFormatOf, WEB_SEARCH_CHANGED, WEB_SEARCH_REFUSED, webToolsOf, type AssistantChanged, type AssistantForgotten, type AssistantModel, type AssistantSaved, type ModelFormat, type OfferedModels, type ThinkingLevel, type WebSearchChanged, type WebTool, type YourAssistantChanged } from "@ember/protocol/assistant";
+import {
+  ASSISTANT_FORBIDDEN,
+  ASSISTANT_OFF,
+  DEFAULT_MODEL_KEPT,
+  MODEL_NOT_LISTED,
+  MODEL_REFUSED,
+  MODELS_FULL,
+  WEB_SEARCH_CHANGED,
+  WEB_SEARCH_REFUSED,
+  accountIdOf,
+  cannotSearchWith,
+  formatOf,
+  modelName,
+  modelOf,
+  parseAssistantChanges,
+  parseAssistantKeys,
+  parseAssistantSetup,
+  parseNewAssistantModel,
+  parseWebSearchChange,
+  parseYourAssistantChanges,
+  searchFormatOf,
+  webToolsOf,
+  type AssistantChanged,
+  type AssistantForgotten,
+  type AssistantModel,
+  type AssistantSaved,
+  type ModelFormat,
+  type OfferedModels,
+  type ThinkingLevel,
+  type WebSearchChanged,
+  type WebTool,
+  type YourAssistantChanged,
+} from "@ember/protocol/assistant";
 import { credentialsOf } from "../auth";
 import { storeAvatar } from "../avatars";
 import { jsonBodyOf } from "../bodies";
@@ -219,7 +251,8 @@ export async function changeAssistantAvatar(request: Request, env: Env): Promise
   if (!(form instanceof FormData)) return problem(form.status, form.error);
   const avatar = await storeAvatar(env, env.FILES, form);
   if ("error" in avatar) return problem(avatar.status, avatar.error);
-  return assistantAvatarAnswer(await workspace(env).changeAssistantAvatar(credentials, avatar));
+  const invertDark = form.get("invertDark") === "true" || form.get("invertDark") === "1";
+  return assistantAvatarAnswer(await workspace(env).changeAssistantAvatar(credentials, avatar, invertDark));
 }
 
 /** `DELETE /api/account/assistant/avatar`: takes away the avatar @ember was given, as Use Ember's flame does, answering Ember AI as it is then. */

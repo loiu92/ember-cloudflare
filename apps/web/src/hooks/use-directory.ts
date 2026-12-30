@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useState, useSyncExternalStore } from "react";
+import { createContext, useCallback, useContext, useEffect, useReducer, useState, useSyncExternalStore } from "react";
 import type { DirectoryUser, GroupId, User, UserGroup, UserId } from "@ember/protocol";
 import { fetchDirectory, type DirectoryCopy } from "@/lib/api";
+import { pausedUntilOf } from "@/lib/notifications-pause";
 import { NOT_HEARD, type ActiveStore } from "@/lib/presence";
 import { oneAtATime } from "./use-sidebar";
 
@@ -22,14 +23,6 @@ export const GroupsContext = createContext<Groups>(new Map());
  */
 export const DirectoryLoaded = createContext(false);
 
-/** Whether the people directory is loading again, which a load it has asked for and not yet settled has it do. */
-export const DirectoryReloading = createContext(false);
-
-/** Whether the people directory's last load failed, which leaves it listing people as it did before it, until a load comes. */
-export const DirectoryStale = createContext(false);
-
-/** Loads the people directory again, for a message's editor that found it doesn't know a group the message names. A no-op until the workspace has it. */
-export const ReloadDirectory = createContext<() => Promise<void>>(() => Promise.resolve());
 /** Who's active in the workspace, as the workspace socket last said (`activeStore`). */
 export const ActivePeople = createContext<ActiveStore>(NOT_HEARD);
 
@@ -46,6 +39,38 @@ export function usePresenceOf(): (user: User) => Presence | null {
   const people = useContext(PeopleContext);
   return useCallback((user: User) => (active === null || people.get(user.id)?.role === "bot" ? null : active.has(user.id) ? "active" : "away"), [active, people]);
 }
+
+/**
+ * When the pause of `userId`'s notifications ends, as the people directory lists them, or null while
+ * they haven't paused them, or nobody's asked about (`usePauseEnd`).
+ */
+export function usePausedUntil(userId: UserId | undefined): string | null {
+  return usePauseEnd(useContext(PeopleContext).get(userId ?? ""));
+}
+
+/**
+ * When the pause of `person`'s notifications ends, or null while they haven't paused them, or for
+ * nobody: the component asking renders again as it ends.
+ */
+export function usePauseEnd(person: DirectoryUser | undefined): string | null {
+  const until = pausedUntilOf(person);
+  const [, ended] = useReducer((times: number) => times + 1, 0);
+  useEffect(() => {
+    if (until === null) return;
+    const timer = setTimeout(ended, Date.parse(until) - Date.now());
+    return () => clearTimeout(timer);
+  }, [until]);
+  return until;
+}
+
+/** Whether the people directory is loading again, which a load it has asked for and not yet settled has it do. */
+export const DirectoryReloading = createContext(false);
+
+/** Whether the people directory's last load failed, which leaves it listing people as it did before it, until a load comes. */
+export const DirectoryStale = createContext(false);
+
+/** Loads the people directory again, for a message's editor that found it doesn't know a group the message names. A no-op until the workspace has it. */
+export const ReloadDirectory = createContext<() => Promise<void>>(() => Promise.resolve());
 
 /**
  * Someone's name as the people directory lists them now, which follows a rename since their name was
@@ -88,26 +113,25 @@ function withChanges(people: People, changes: Change[]): People {
 }
 
 /**
- * The people directory, which `reload` loads again, one load at a time, settling once a load asked
- * for since has come or failed, and `update` changes someone in, as the workspace socket or a change
- * made here says they are now, and `remove` takes someone out of, once the socket says this person is
- * no longer told of them. The people stay as they were when a load fails or the server says they
- * haven't changed. It has `loaded` once a load has come, `reloading` while one it has asked for is
- * still to settle, and `stale` since a load last failed, until a load comes.
+ * The people directory, which `reload` loads again, one load at a time, settling once a load asked for
+ * since has come or failed, `update` changes someone in, as the workspace socket or a change made
+ * here says they are now, and `remove` takes someone out of, once the socket says this person is no
+ * longer told of them. The people stay as they were when a load fails or the server says they haven't
+ * changed. It has `loaded` once a load has come, and `settled` once one has come or failed.
  */
 export function useDirectory(): {
   people: People;
   groups: Groups;
-  loaded: boolean;
+  loaded: boolean; settled: boolean;
   reloading: boolean;
   stale: boolean;
   reload: () => Promise<void>;
-  update: (user: DirectoryUser) => void;
-  remove: (userId: UserId) => void;
+  update: (user: DirectoryUser) => void; remove: (userId: UserId) => void;
 } {
   const [people, setPeople] = useState<People>(() => new Map());
   const [groups, setGroups] = useState<Groups>(() => new Map());
   const [loaded, setLoaded] = useState(false);
+  const [settled, setSettled] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [stale, setStale] = useState(false);
   const [directory] = useState(() => {
@@ -133,6 +157,7 @@ export function useDirectory(): {
         throw error;
       } finally {
         changedSince = null;
+        setSettled(true);
         setReloading(false);
       }
     });
@@ -142,5 +167,5 @@ export function useDirectory(): {
     };
     return { reload: load, update: (user: DirectoryUser) => make(user), remove: (userId: UserId) => make(userId) };
   });
-  return { people, groups, loaded, reloading, stale, ...directory };
+  return { people, groups, loaded, reloading, stale, settled, ...directory };
 }
