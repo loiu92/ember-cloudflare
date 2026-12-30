@@ -1,5 +1,5 @@
 import type { Sidebar, SidebarRoom } from "@ember/protocol";
-import { allowNotifications, isolateRoom, openRoom, signInAs } from "../../fixtures";
+import { allowNotifications, asInstalledApp, isolateRoom, openRoom, signInAs } from "../../fixtures";
 import { expect, test } from "./fixtures";
 
 const LONG_NAME = "quarterly-planning-and-retrospective-for-the-platform-team";
@@ -43,6 +43,18 @@ test.describe("Turn on notifications", () => {
     await expect(dialog.locator("details[open]")).toHaveCount(1);
     await screenIsFine();
   });
+
+  test("the offer of notifications, as Ember first opens from the Home Screen, fits the phone, and a tap on Not now closes it", async ({ page, room, screenIsFine }) => {
+    await asInstalledApp(page.context());
+    await allowNotifications(page.context(), { on: false, allowed: false });
+    await isolateRoom(page, room);
+    await page.goto(`/rooms/${room.id}`);
+    const offer = page.getByRole("dialog", { name: "Enable notifications?" });
+    await expect(offer).toBeVisible();
+    await screenIsFine();
+    await offer.getByRole("button", { name: "Not now" }).tap();
+    await expect(offer).toBeHidden();
+  });
 });
 
 test.describe("Levels on your profile", () => {
@@ -60,7 +72,7 @@ test.describe("Levels on your profile", () => {
       },
     ];
     await page.route("**/api/sidebar", (route) =>
-      route.fulfill({ json: { rooms, favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation: null, suggestions: [], huddles: {}, blocks: { userIds: [], version: 0 } } satisfies Sidebar }),
+      route.fulfill({ json: { rooms, favorites: { rooms: [], version: 0 }, sharedOrder: [], invitation: null, huddles: {}, blocks: { userIds: [], version: 0 } } satisfies Sidebar }),
     );
     await page.goto("/users/me/profile");
     const list = page.getByRole("list", { name: "Conversation notifications" });

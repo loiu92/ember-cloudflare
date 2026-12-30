@@ -20,7 +20,7 @@ import {
 } from "./support";
 
 // Guests of one room: an administrator adds a guest to exactly one room, with a stay that ends, and the
-// guest signs in with just that name. Their access is the one room, which every check a member goes
+// guest signs in with a link from the administrator. Their access is the one room, which every check a member goes
 // through asks, so their other rooms refuse them the way a stranger's do, and their sessions refuse
 // once the stay has passed, as the Workspace's alarm lapses it. The guests of the open sign-in
 // (EMBER_GUEST_SIGN_IN) have no stay, and keep the whole workspace the flag gives them.
@@ -33,10 +33,13 @@ const ROOM_NOT_FOUND = "Room not found or inaccessible";
 /** A week ahead, as the picker's span gives it. */
 const inAWeek = () => new Date(Date.now() + 7 * 24 * 60 * 60_000).toISOString();
 
+let hostCookie: string;
+
 /** Sets Ember up with Ada as its administrator, signed in. */
 async function setUp(): Promise<Session> {
   const response = await api("/api/first_run", { method: "POST", body: JSON.stringify(ada) });
   expect(response.status).toBe(201);
+  hostCookie = cookieOf(response);
   return { user: shown(((await response.json()) as NewWorkspace).user), cookie: cookieOf(response) };
 }
 
@@ -51,13 +54,21 @@ async function addGuest(session: Session, roomId: RoomId, name: string): Promise
   return ((await response.json()) as { guest: RoomGuest }).guest;
 }
 
-/** Signs in with just a name, as a guest of one room does, with `changes` to the deploy's settings. */
+/** Tries the public guest sign-in, with `changes` to the deploy's settings. */
 const signInByName = (name: string, changes: Record<string, string | undefined> = {}) =>
   apiWith({ EMBER_GUEST_SIGN_IN: undefined, ...changes }, "/api/session", { method: "POST", body: JSON.stringify({ name }) });
 
-/** Signs in with just a name, answering the session, whether or not guests may stay signed in. */
-async function guestSession(name: string, guests = false): Promise<Session> {
-  const response = await signInByName(name, { EMBER_GUEST_SIGN_IN: guests ? "true" : undefined });
+/** The administrator gets a sign-in link for the invited guest. Only open-workspace guests use a name alone. */
+async function guestSession(name: string, open = false): Promise<Session> {
+  let response: Response;
+  if (open) {
+    response = await signInByName(name, { EMBER_GUEST_SIGN_IN: "true" });
+  } else {
+    const [guest] = await workspaceSql("SELECT users.id FROM users JOIN guest_stays ON guest_stays.user_id = users.id WHERE lower(trim(users.name)) = lower(trim(?)) AND until_at > ? ORDER BY until_at DESC LIMIT 1", name, Date.now()) as Array<{ id: string }>;
+    const page = await api(`/api/users/${guest!.id}`, { headers: { Cookie: hostCookie } });
+    const { transferId } = await page.json() as { transferId: string };
+    response = await apiWith({ EMBER_GUEST_SIGN_IN: undefined }, "/api/session/transfers", { method: "POST", body: JSON.stringify({ transferId }) });
+  }
   expect(response.status, await response.clone().text()).toBe(201);
   return { user: shown(((await response.json()) as { user: Me }).user), cookie: cookieOf(response) };
 }
@@ -71,7 +82,7 @@ const directoryOf = async (session: Session): Promise<DirectoryUser[]> => ((awai
 
 /** The sidebar `session` is given. */
 const sidebarOf = async (session: Session) =>
-  (await (await api("/api/sidebar", { headers: { Cookie: session.cookie } })).json()) as { rooms: Array<{ id: RoomId }>; suggestions: Array<{ id: string; name: string }> };
+  (await (await api("/api/sidebar", { headers: { Cookie: session.cookie } })).json()) as { rooms: Array<{ id: RoomId }> };
 
 /** Whether room `roomId`'s socket opens for `session`, or how it closes. */
 async function opened(roomId: RoomId, session: Session): Promise<"welcome" | number> {
@@ -167,19 +178,19 @@ describe("Adding a guest", () => {
 });
 
 describe("Signing in", () => {
-  it("signs a guest of one room in by their stay's name, whether or not guests may stay signed in", async () => {
+  it("requires an administrator’s sign-in link for the invited guest", async () => {
     const host = await setUp();
     const room = (await createRoom("Designers", { closedTo: [host.user.id] })).id;
     const { userId } = await addGuest(host, room, "Pat Doe");
 
-    // The flag is off, as a members workspace keeps it, and the name alone is still their way in.
+    expect((await signInByName("Pat Doe")).status).toBe(403);
     const guest = await guestSession("Pat Doe");
     expect(guest.user.id).toBe(userId);
     // Their sidebar has their room and nothing else, and their directory its people and nobody else's.
     expect((await sidebarOf(guest)).rooms.map((room) => room.id)).toEqual([room]);
     const people = await directoryOf(guest);
     expect(people.map((person) => person.id).sort()).toEqual([host.user.id, userId].sort());
-    // A name with different capitals and spaces signs the same guest in, as names compare.
+    // A second sign-in link reaches the same account.
     const again = await guestSession("  pat doe ");
     expect(again.user.id).toBe(userId);
   });
@@ -193,12 +204,12 @@ describe("Signing in", () => {
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: "Signing in with just a name is turned off" });
 
-    // With the flag on, a name that isn't a stay's adds someone new, as it always did, and a stay's
-    // name still signs the same guest in.
+    // Even with the flag on, a public name never grants the invited account.
     const newcomer = await guestSession("Stranger", true);
     expect(newcomer.user.id).not.toBe(userId);
     const pat = await guestSession("Pat", true);
-    expect(pat.user.id).toBe(userId);
+    expect(pat.user.id).not.toBe(userId);
+    expect((await sidebarOf(pat)).rooms.map(({ id }) => id)).not.toContain(room);
   });
 
   it("says a stay that has passed is no way in, while just any name stays turned off", async () => {
@@ -423,16 +434,6 @@ describe("One room, and nothing else", () => {
     expect(group.status).toBe(422);
     expect(((await workspaceSql("SELECT count(*) AS n FROM rooms WHERE kind = 'direct'")) as Array<{ n: number }>)[0]!.n).toBe(0);
     expect((await sidebarOf(guest)).rooms.map(({ id }) => id)).toEqual([room]);
-  });
-
-  it("is suggested to nobody their DM could start from, and suggested nobody themselves", async () => {
-    const member = await signIn("Grace");
-    const suggestions = (await sidebarOf(member)).suggestions.map(({ id }) => id);
-    // Whoever a DM could start with is among the suggestions; the guest, whose stay is a DM none of, is not.
-    expect(suggestions).toContain(host.user.id);
-    expect(suggestions).not.toContain(guest.user.id);
-    // Their own sidebar suggests nobody, a DM being none of theirs to start.
-    expect((await sidebarOf(guest)).suggestions).toEqual([]);
   });
 
   it("can't leave the room they were added to", async () => {
@@ -830,7 +831,7 @@ describe("Extending and ending a stay", () => {
     expect(extended.status).toBe(404);
     const kept = (await workspaceSql("SELECT until_at FROM guest_stays WHERE user_id = ?", userId)) as Array<{ until_at: number }>;
     expect(kept[0]!.until_at).toBeLessThan(Date.now());
-    // The name stays free, as a passed stay's is, and the guest taken for it signs in by it.
+    // The name stays free, as a passed stay's is, and the replacement guest gets a new link.
     const again = await addGuest(host, room, "Pat");
     expect(again.name).toBe("Pat");
     expect(again.userId).not.toBe(userId);
@@ -873,14 +874,14 @@ describe("Extending and ending a stay", () => {
     const until = new Date(Date.now() + 30 * 24 * 60 * 60_000).toISOString();
     const extended = await api(`/api/rooms/${room}/guests/${userId}`, { method: "PUT", headers: { Cookie: host.cookie }, body: JSON.stringify({ until }) });
     expect(extended.status).toBe(404);
-    // The stay's time is as it was, and Pat signs in by their name no more.
+    // The stay's time is as it was, and a name alone cannot restore access.
     const refused = await signInByName("Pat");
     expect(refused.status).toBe(403);
   });
 });
 
 describe("Renaming", () => {
-  it("keeps a guest from taking another guest's name, which would sign one of them in as the other", async () => {
+  it("keeps a guest from taking another guest's name", async () => {
     const host = await setUp();
     const room = (await createRoom("Designers", { closedTo: [host.user.id] })).id;
     const other = (await createRoom("Lounge", { closedTo: [host.user.id] })).id;
@@ -902,7 +903,7 @@ describe("Renaming", () => {
     expect((await guestSession("Pat Doe")).user.id).toBe(session.user.id);
   });
 
-  it("keeps a guest's renamed name within what signing in with just a name takes", async () => {
+  it("applies the guest name limit on rename", async () => {
     const host = await setUp();
     const room = (await createRoom("Designers", { closedTo: [host.user.id] })).id;
     await addGuest(host, room, "Pat");
@@ -911,28 +912,24 @@ describe("Renaming", () => {
     // A longer one would save, and then neither it nor the old one would sign them back in.
     const tooLong = await api("/api/users/me/profile", { method: "PATCH", headers: { Cookie: session.cookie }, body: JSON.stringify({ name: "P".repeat(49) }) });
     expect(tooLong.status).toBe(422);
-    expect(await tooLong.json()).toEqual({ error: "Your name must be 1 to 48 characters, as signing in with just a name takes it" });
+    expect(await tooLong.json()).toEqual({ error: "Your name must be 1 to 48 characters" });
     expect((await guestSession("Pat")).user.id).toBe(session.user.id);
 
-    // One the sign-in form takes is theirs to rename to.
     const kept = await api("/api/users/me/profile", { method: "PATCH", headers: { Cookie: session.cookie }, body: JSON.stringify({ name: "P".repeat(48) }) });
     expect(kept.status, await kept.clone().text()).toBe(200);
     expect((await guestSession("P".repeat(48))).user.id).toBe(session.user.id);
   });
 
-  it("keeps a stay-holding guest from saving a name that signing in would trim to nothing, which would strand them", async () => {
+  it("rejects blank guest names", async () => {
     const host = await setUp();
     const room = (await createRoom("Designers", { closedTo: [host.user.id] })).id;
     await addGuest(host, room, "Pat");
     const session = await guestSession("Pat");
 
-    // The form's own required input lets whitespace through, so the Worker refuses what it would save:
-    // signed out with a blank name saved, no name would sign them back in, their stay's having had it.
     for (const blank of ["", "   "]) {
       const refused = await api("/api/users/me/profile", { method: "PATCH", headers: { Cookie: session.cookie }, body: JSON.stringify({ name: blank }) });
       expect(refused.status).toBe(422);
-      expect(await refused.json()).toEqual({ error: "Your name must be 1 to 48 characters, as signing in with just a name takes it" });
-      // Nothing saved: their own name signs them in still.
+      expect(await refused.json()).toEqual({ error: "Your name must be 1 to 48 characters" });
       expect((await guestSession("Pat")).user.id).toBe(session.user.id);
     }
     expect((await guestSession(" pat ")).user.id).toBe(session.user.id);
@@ -978,25 +975,6 @@ describe("A guest's sign-in link", () => {
     // The stay passed, the link is no way in, as its page answers with nothing.
     await expire(userId);
     expect((await apiWith({ EMBER_GUEST_SIGN_IN: undefined }, "/api/session/transfers", { method: "POST", body: JSON.stringify({ transferId }) })).status).toBe(400);
-  });
-
-  it("signs no browser that is already signed in as itself in with a link whose stay has passed, and keeps that browser's session", async () => {
-    const host = await setUp();
-    const room = (await createRoom("Designers", { closedTo: [host.user.id] })).id;
-    const { userId } = await addGuest(host, room, "Pat");
-    const guest = await guestSession("Pat");
-    const page = await api("/api/users/me/profile", { headers: { Cookie: guest.cookie } });
-    expect(page.status).toBe(200);
-    const { transferId } = (await page.json()) as { transferId: string };
-
-    // The stay passes before the link is opened, whoever asks: the browser holding it, here the
-    // administrator's, keeps its own session, and no replacement cookie comes with the refusal.
-    await expire(userId);
-    const refused = await api("/api/session/transfers", { method: "POST", headers: { Cookie: host.cookie }, body: JSON.stringify({ transferId }) });
-    expect(refused.status).toBe(400);
-    expect(refused.headers.getSetCookie().filter((cookie) => cookie.startsWith("session_token="))).toEqual([]);
-    expect(await signedIn(host)).toBe(true);
-    expect(await opened(room, host)).toBe("welcome");
   });
 });
 

@@ -21,10 +21,10 @@ export type WorkspacePage =
    * A room, at `/rooms/<id>`, or at one of its messages' permalinks, `/rooms/<id>/@<message id>`, which
    * opens it around that message, or with a message's thread open beside it, at
    * `/rooms/<id>/threads/<message id>`, or at a reply's permalink, `/rooms/<id>/threads/<message id>/@<reply id>`,
-   * which opens the thread at the reply, or at its huddle's link, `/rooms/<id>/huddle`, which offers to
-   * start its huddle, or to join the one going on.
+   * which opens the thread at the reply, or at its hang's link, `/rooms/<id>/hang`, which offers to
+   * start its hang, or to join the one going on.
    */
-  | { page: "room"; roomId: RoomId; messageId?: string; threadId?: string; replyId?: string; huddle?: true }
+  | { page: "room"; roomId: RoomId; messageId?: string; threadId?: string; replyId?: string; hang?: true }
   /**
    * A message at its own address, `/rooms/<id>/messages/<message id>`, which goes on to its permalink.
    */
@@ -67,13 +67,15 @@ export type WorkspacePage =
   | { page: "person"; userId: UserId }
   /** Search, at `/searches`, whose query string holds what's searched for. */
   | { page: "search" }
-  /** Huddles, at `/huddles`: the huddles going on in someone's rooms, and the recent ones. */
-  | { page: "huddles" };
+  /** Hangs, at `/hangs`: the hangs going on in someone's rooms, and the recent ones. */
+  | { page: "hangs" }
+  /** Threads, at `/threads`: the threads someone follows, unread first, then the latest reply first. */
+  | { page: "threads" };
 
 /** Rails' names for each kind of room's controller. */
 export const KIND_SEGMENTS = { open: "opens", closed: "closeds", direct: "directs" } as const satisfies Record<RoomKind, string>;
 
-export const SIGN_IN_PATH = "/session/new";
+const SIGN_IN_PATH = "/session/new";
 export const WORKSPACE_SETTINGS_PATH = "/account/edit";
 export const CUSTOM_STYLES_PATH = "/account/custom_styles/edit";
 export const BOTS_PATH = "/account/bots";
@@ -86,10 +88,10 @@ export const NEW_DIRECT_PATH = "/rooms/directs/new";
 export const PROFILE_PATH = "/users/me/profile";
 export const PUSH_SUBSCRIPTIONS_PATH = "/users/me/push_subscriptions";
 export const SEARCHES_PATH = "/searches";
-export const HUDDLES_PATH = "/huddles";
-
-/** Where a guest signs in with just the name their stay is under: the link a room's guests panel shows. */
-export const guestSignInLink = (origin: string) => `${origin}${SIGN_IN_PATH}?guest=1`;
+export const HANGS_PATH = "/hangs";
+/** Hangs' address from when they were called huddles, which links shared then, and History, still open. */
+const HUDDLES_PATH = "/huddles";
+export const THREADS_PATH = "/threads";
 
 /**
  * A message's thread, which opens beside its room, or a reply's permalink there, which opens the thread at
@@ -98,8 +100,8 @@ export const guestSignInLink = (origin: string) => `${origin}${SIGN_IN_PATH}?gue
 export const threadPath = (roomId: RoomId, parentId: string, replyId?: string) =>
   `/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(parentId)}` + (replyId === undefined ? "" : `/@${encodeURIComponent(replyId)}`);
 
-/** A room's huddle's link, as Copy huddle link gives it, which opens the room and offers to join its huddle. */
-export const huddlePath = (roomId: RoomId) => `/rooms/${encodeURIComponent(roomId)}/huddle`;
+/** A room's hang's link, as Copy hang link gives it, which opens the room and offers to join its hang. */
+export const hangPath = (roomId: RoomId) => `/rooms/${encodeURIComponent(roomId)}/hang`;
 
 /** A path segment as text, or null for a malformed escape, which names nothing. */
 function decoded(segment: string): string | null {
@@ -135,7 +137,8 @@ export function workspacePageOf(pathname: string): WorkspacePage | null {
   const appId = app && decoded(app[1]!);
   if (appId) return { page: "app-settings", appId };
   if (pathname === SEARCHES_PATH) return { page: "search" };
-  if (pathname === HUDDLES_PATH) return { page: "huddles" };
+  if (pathname === HANGS_PATH || pathname === HUDDLES_PATH) return { page: "hangs" };
+  if (pathname === THREADS_PATH) return { page: "threads" };
   if (/^\/users\/[^/]+\/profile$/.test(pathname)) return { page: "profile" };
   if (/^\/users\/[^/]+\/push_subscriptions$/.test(pathname)) return { page: "push-subscriptions" };
   const person = pathname.match(/^\/users\/([^/]+)$/);
@@ -152,8 +155,9 @@ export function workspacePageOf(pathname: string): WorkspacePage | null {
   if (directSettingsRoomId) return { page: "direct-settings", roomId: directSettingsRoomId };
   const thread = pathname.match(/^\/rooms\/([^/]+)\/threads\/([^/]+)(?:\/@([^/]+))?$/);
   if (thread) return threadPageOf(thread[1]!, thread[2]!, thread[3]);
-  const huddle = pathname.match(/^\/rooms\/([^/]+)\/huddle$/);
-  if (huddle) return huddlePageOf(huddle[1]!);
+  // A hang's link from when hangs were called huddles ends in /huddle, and opens it all the same.
+  const hang = pathname.match(/^\/rooms\/([^/]+)\/(?:hang|huddle)$/);
+  if (hang) return hangPageOf(hang[1]!);
   const ofKind = pathname.match(/^\/rooms\/(opens|closeds|directs)\/([^/]+)$/);
   const ofKindRoomId = ofKind && decoded(ofKind[2]!);
   if (ofKindRoomId) return { page: "room-of-kind", kind: kindOf(ofKind[1]!), roomId: ofKindRoomId };
@@ -183,10 +187,10 @@ function threadPageOf(roomSegment: string, threadSegment: string, replySegment: 
   return isMessageId(replyId) ? { page: "room", roomId, threadId, replyId } : { page: "room", roomId, threadId };
 }
 
-/** A room's page at its huddle's link, from the address's room segment. */
-function huddlePageOf(roomSegment: string): WorkspacePage | null {
+/** A room's page at its hang's link, from the address's room segment. */
+function hangPageOf(roomSegment: string): WorkspacePage | null {
   const roomId = roomSegment === "new" ? null : decoded(roomSegment);
-  return roomId ? { page: "room", roomId, huddle: true } : null;
+  return roomId ? { page: "room", roomId, hang: true } : null;
 }
 
 // This package is typed without a platform's library, and every platform it runs on has these.
@@ -278,9 +282,9 @@ export const emailSignUpLink = (token: string) => `${EMAIL_SIGN_UP_PATH}#token=$
 export const PASSWORD_RESET_PATH = "/passwords/new";
 
 /**
- * The page Set up Turnstile draws a widget's check in, in a frame of its own: the Worker answers it
- * itself, with a policy that lets Turnstile's script load there, where the app's pages let it load only
- * where people sign up or ask Ember to email them. The fragment names the site key.
+ * The page Set up Turnstile and the sign-in page draw a widget's check in, in a frame of their own: the
+ * Worker answers it itself, with a policy that lets Turnstile's script load there, where the app's pages
+ * let it load only where people sign up or ask Ember to email them. The fragment names the site key.
  */
 export const TURNSTILE_CHECK_PATH = "/account/turnstile_check";
 
@@ -289,6 +293,20 @@ export const TURNSTILE_CHECK_PATH = "/account/turnstile_check";
  * reads it from `?email_address=`, or just `path` without one.
  */
 export const withEmailAddress = (path: string, emailAddress: string) => (emailAddress ? `${path}?email_address=${encodeURIComponent(emailAddress)}` : path);
+
+/** The query parameter that opens the sign-in page on its email and password form, even while Memberful or single sign-on is the only way in. */
+export const SIGN_IN_WAY_PARAM = "way";
+export const PASSWORD_SIGN_IN_WAY = "password";
+
+/**
+ * The sign-in page's address opening on its password form, with `emailAddress` filled in if given, as
+ * returning from resetting a password or remembering it uses so a Memberful-only or SSO-only workspace
+ * opens the password form rather than Memberful or single sign-on.
+ */
+export function signInWithPasswordPath(emailAddress = ""): string {
+  const base = `${SIGN_IN_PATH}?${SIGN_IN_WAY_PARAM}=${PASSWORD_SIGN_IN_WAY}`;
+  return emailAddress ? `${base}&email_address=${encodeURIComponent(emailAddress)}` : base;
+}
 
 /**
  * A sign-in link's address: its page, with the link's id as the fragment's `token`. Browsers never send

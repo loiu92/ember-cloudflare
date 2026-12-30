@@ -1,11 +1,49 @@
-import { MEMBERFUL_CALLBACK_PATH, MEMBERFUL_CONNECTIONS_PATH, memberfulSignInPath, type AccountSettings, type Bootstrap, type Directory, type Me, type MemberfulConnection, type NewWorkspace, type ProfileAnswer, type Sidebar, type UserId, type UserStatus } from "@ember/protocol";
-import { CLIENT_SECRET_REFUSED, ISSUER_MISMATCH, ISSUER_UNREACHABLE, ISSUER_UNSUPPORTED, MEMBERFUL_OR_SSO_SIGN_IN_NEEDED, MEMBERFUL_WITH_SSO, OPEN_WITH_SSO, PASSWORD_WITH_SSO, SSO_CALLBACK_PATH, SSO_CONNECTIONS_PATH, SSO_DISCONNECT_WITHOUT_PASSWORD, SSO_FORBIDDEN, SSO_LOGOUT_PATH, SSO_SETTINGS_PATH, SSO_SETUP_NEEDED, SSO_SIGN_IN_NEEDED, SSO_WITH_MEMBERFUL, ssoSignInPath, type SsoConnection, type SsoSaved, type SsoSettings } from "@ember/protocol/sso";
+import {
+  ASSISTANT_ID,
+  MEMBERFUL_CALLBACK_PATH,
+  MEMBERFUL_CONNECTIONS_PATH,
+  memberfulSignInPath,
+  type AccountSettings,
+  type Bootstrap,
+  type Directory,
+  type Me,
+  type MemberfulConnection,
+  type NewWorkspace,
+  type ProfileAnswer,
+  type RoomId,
+  type Sidebar,
+  type UserId,
+  type UserStatus,
+} from "@ember/protocol";
+import {
+  ISSUER_MISMATCH,
+  ISSUER_UNREACHABLE,
+  ISSUER_UNSUPPORTED,
+  CLIENT_SECRET_REFUSED,
+  MEMBERFUL_OR_SSO_SIGN_IN_NEEDED,
+  MEMBERFUL_WITH_SSO,
+  OPEN_WITH_SSO,
+  PASSWORD_WITH_SSO,
+  SSO_CALLBACK_PATH,
+  SSO_CONNECTIONS_PATH,
+  SSO_DISCONNECT_WITHOUT_PASSWORD,
+  SSO_FORBIDDEN,
+  SSO_LOGOUT_PATH,
+  SSO_SETTINGS_PATH,
+  SSO_SETUP_NEEDED,
+  SSO_SIGN_IN_NEEDED,
+  SSO_WITH_MEMBERFUL,
+  ssoSignInPath,
+  type SsoConnection,
+  type SsoSaved,
+  type SsoSettings,
+} from "@ember/protocol/sso";
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { toBase64url } from "../src/encoding";
 import { forgetProviders } from "../src/oidc";
 import { SSO_GIVE_UP_MS, type Workspace } from "../src/workspace";
-import { api, apiWith, cookieOf, freshDeploy, origin, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Session } from "./support";
+import { api, apiWith, connect, cookieOf, freshDeploy, origin, shown, withWorkspaceEnv, workspaceSql, workspaceStub, type Session } from "./support";
 
 // Single sign-on against a fake OpenID Connect provider, which signs its tokens with keys made for the
 // suite, as Zitadel, Keycloak or any other provider would.
@@ -289,7 +327,8 @@ async function signInWithSso(person: Person = provider.signingIn, { returnTo = n
 const locationOf = (response: Response) => response.headers.get("Location");
 
 /** Where the callback sends the browser back to sign in, saying why signing in with SSO didn't work. */
-const backToSignIn = (problem: string) => `${origin}/session/new?sso=${problem}`;
+const backToSignIn = (problem: string, emailAddress?: string) =>
+  `${origin}/session/new?${new URLSearchParams({ sso: problem, ...(emailAddress ? { email_address: emailAddress } : {}) })}`;
 
 /** The session a callback's answer signs the browser in with, as the app sees it. */
 async function signedInAs(response: Response): Promise<Me> {
@@ -312,6 +351,25 @@ async function ssoSession(person: Person = provider.signingIn): Promise<Session>
 const signsIn = async (session: Session) => (await api("/api/me", { headers: as(session) })).status === 200;
 const count = async (table: string) => ((await workspaceSql(`SELECT count(*) AS n FROM ${table}`)) as Array<{ n: number }>)[0]!.n;
 const identities = () => workspaceSql("SELECT issuer, subject, user_id FROM identities");
+
+/** When the Workspace's alarm is set for, if it is. */
+const workspaceAlarm = () => runInDurableObject(workspaceStub(), (_workspace, state: DurableObjectState) => state.storage.getAlarm());
+
+/**
+ * Makes the refreshes of the accounts at the provider due, for a test to run the Workspace's alarm itself:
+ * once the alarm has sent the rooms the join lines of whoever joined (join-lines.test.ts), and is set for
+ * later again, so that it isn't running too.
+ */
+async function refreshesDue(): Promise<void> {
+  await vi.waitFor(
+    async () => {
+      expect(await count("pending_join_lines")).toBe(0);
+      expect(await workspaceAlarm()).toBeGreaterThan(Date.now());
+    },
+    { timeout: 5_000 },
+  );
+  await workspaceSql("UPDATE identities SET refresh_due_at = ? WHERE issuer = ?", Date.now() - 1, ISSUER);
+}
 const bootstrap = async () => (await (await api("/api/bootstrap")).json()) as Bootstrap;
 const storedSettings = async () => JSON.parse(((await workspaceSql("SELECT settings FROM accounts")) as Array<{ settings: string }>)[0]!.settings) as Record<string, unknown>;
 const profileOf = async (session: Session) => ((await (await api("/api/users/me/profile", { headers: as(session) })).json()) as ProfileAnswer).profile;
@@ -450,8 +508,8 @@ describe("Sign in with SSO", () => {
     expect(me).toMatchObject({ name: "Katherine Johnson", administrator: false });
     expect(locationOf(response)).toBe(`${origin}/welcome?return_to=%2Frooms`);
     // With a username made from their name, as Memberful's members get, and no password.
-    expect(await workspaceSql("SELECT username, email_address, password_digest FROM users WHERE id = ?", me.id)).toEqual([
-      { username: "katherinejohnson", email_address: katherine.email, password_digest: null },
+    expect(await workspaceSql("SELECT username, email_address, email_verified_at, password_digest FROM users WHERE id = ?", me.id)).toEqual([
+      { username: "katherinejohnson", email_address: katherine.email, email_verified_at: expect.any(String), password_digest: null },
     ]);
     expect(response.headers.getSetCookie()).toContainEqual(expect.stringMatching(/sso_state=;/));
     expect(await identities()).toEqual([{ issuer: ISSUER, subject: katherine.sub, user_id: me.id }]);
@@ -487,6 +545,29 @@ describe("Sign in with SSO", () => {
     const me = await signedInAs(await signInWithSso(katherine));
     const { rooms } = (await (await api("/api/sidebar", { headers: as(administrator) })).json()) as Sidebar;
     expect(rooms.find((room) => room.kind === "direct")).toMatchObject({ joined: { userId: me.id }, members: expect.arrayContaining([{ id: me.id, name: "Katherine Johnson" }]) });
+  });
+
+  it("has @ember welcome someone new in general while Ember AI is on, as joining with the join link does", async () => {
+    const administrator = await setUpWithSso();
+    // Beside the provider, AI Gateway, answering as Claude does.
+    const answerAsProvider = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      (input instanceof Request ? input.url : String(input)).endsWith("/anthropic/v1/messages")
+        ? Response.json({ type: "message", role: "assistant", content: [{ type: "text", text: "Hello, team!" }], stop_reason: "end_turn" })
+        : answerAsProvider(input, init),
+    );
+    const setup = { accountId: "0123456789abcdef0123456789abcdef", apiToken: "an-api-token-with-ai-gateway-run_0123456", model: "anthropic/claude-sonnet-5.5" };
+    const on = await api("/api/account/assistant", { method: "PUT", headers: as(administrator), body: JSON.stringify(setup) });
+    expect(on.status, await on.clone().text()).toBe(200);
+    const [{ id: general }] = (await workspaceSql("SELECT id FROM rooms WHERE name = 'general'")) as [{ id: RoomId }];
+    const watching = await connect(general, administrator);
+    const me = await signedInAs(await signInWithSso(katherine));
+    for (;;) {
+      const { message } = await watching.next("message.created");
+      if (message.creator.id !== ASSISTANT_ID) continue;
+      expect(message.mentions).toEqual([{ id: me.id, name: "Katherine Johnson" }]);
+      break;
+    }
   });
 
   it("passes over a name with a word Blocked words keeps out, going by the next one the provider gives", async () => {
@@ -610,10 +691,10 @@ describe("Sign in with SSO", () => {
   it("sends someone whose email address someone here has to sign in with their password, unless the card links verified ones", async () => {
     const administrator = await setUpWithSso();
     const member = await joinWithInvitation(administrator);
-    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken", grace.emailAddress));
     expect(await count("identities")).toBe(0);
     expect((await saveSso(administrator, { linksVerifiedEmails: true })).status).toBe(200);
-    expect(locationOf(await signInWithSso({ ...gracesAccount, email_verified: false }))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso({ ...gracesAccount, email_verified: false }))).toBe(backToSignIn("taken", grace.emailAddress));
     expect((await signedInAs(await signInWithSso(gracesAccount))).id).toBe(member.user.id);
     expect(await identities()).toEqual([{ issuer: ISSUER, subject: gracesAccount.sub, user_id: member.user.id }]);
   });
@@ -623,7 +704,7 @@ describe("Sign in with SSO", () => {
     await joinWithInvitation(administrator);
     provider.idToken = { email: "someone@example.com", email_verified: true };
     const { email_verified: _, ...unverified } = gracesAccount;
-    expect(locationOf(await signInWithSso(unverified))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(unverified))).toBe(backToSignIn("taken", grace.emailAddress));
     expect(await count("identities")).toBe(0);
   });
 
@@ -640,7 +721,7 @@ describe("Sign in with SSO", () => {
   it("gives someone new no email address the provider didn't verify, keeping it with their account there", async () => {
     await setUpWithSso();
     const me = await signedInAs(await signInWithSso({ ...dorothy, email_verified: false }));
-    expect(await workspaceSql("SELECT email_address FROM users WHERE id = ?", me.id)).toEqual([{ email_address: null }]);
+    expect(await workspaceSql("SELECT email_address, email_verified_at FROM users WHERE id = ?", me.id)).toEqual([{ email_address: null, email_verified_at: null }]);
     expect(await workspaceSql("SELECT email_address FROM identities")).toEqual([{ email_address: dorothy.email }]);
   });
 
@@ -648,7 +729,7 @@ describe("Sign in with SSO", () => {
     const administrator = await setUpWithSso({ linksVerifiedEmails: true });
     // Anyone with the join link can type a colleague's address before the colleague joins.
     await joinAsGrace();
-    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken", grace.emailAddress));
     expect(await count("identities")).toBe(0);
   });
 
@@ -659,7 +740,7 @@ describe("Sign in with SSO", () => {
       const changed = await api("/api/users/me/profile", { method: "PATCH", headers: as(member), body: JSON.stringify({ name: grace.name, emailAddress, bio: "", currentPassword: grace.password }) });
       expect(changed.status, await changed.clone().text()).toBe(200);
     }
-    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken", grace.emailAddress));
   });
 
   it("never links an administrator by email address, who connects one from their profile", async () => {
@@ -667,7 +748,7 @@ describe("Sign in with SSO", () => {
     const member = await joinWithInvitation(administrator);
     const promoted = await api(`/api/account/users/${member.user.id}`, { method: "PATCH", headers: as(administrator), body: JSON.stringify({ role: "administrator" }) });
     expect(promoted.status).toBe(200);
-    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken"));
+    expect(locationOf(await signInWithSso(gracesAccount))).toBe(backToSignIn("taken", grace.emailAddress));
     expect(await count("identities")).toBe(0);
   });
 
@@ -742,7 +823,7 @@ describe("SSO only", () => {
     expect(await finish(first)).toBe(`${origin}/users/me/profile?sso=connected`);
     expect(await finish(second)).toBe(`${origin}/users/me/profile?sso=connected`);
     const latest = [...provider.refreshTokens.keys()].at(-1);
-    await workspaceSql("UPDATE identities SET refresh_due_at = ?", Date.now() - 1);
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     const refreshes = tokenRequests().map(({ body }) => new URLSearchParams(body)).filter((form) => form.get("grant_type") === "refresh_token");
     expect(refreshes.map((form) => form.get("refresh_token"))).toEqual([latest]);
@@ -931,12 +1012,12 @@ describe("Members only and SSO only together", () => {
         now,
       );
       provider.people.set(katherine.sub, { ...katherine, groups: ["visitors"] });
-      await workspaceSql("UPDATE identities SET refresh_due_at = ? WHERE issuer = ?", Date.now() - 1, ISSUER);
+      await refreshesDue();
       expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
       expect(await statusOf(administrator, session.user.id)).toBe("active");
       // Once Memberful's word is that hers has lapsed too, nothing lets her in.
       await workspaceSql("UPDATE identities SET lapsed = 1 WHERE issuer = ?", MEMBERFUL_SITE);
-      await workspaceSql("UPDATE identities SET refresh_due_at = ? WHERE issuer = ?", Date.now() - 1, ISSUER);
+      await refreshesDue();
       expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
       expect(await statusOf(administrator, session.user.id)).toBe("suspended");
     });
@@ -958,7 +1039,7 @@ describe("Members only and SSO only together", () => {
         now,
       );
       provider.people.set(katherine.sub, { ...katherine, groups: ["visitors"] });
-      await workspaceSql("UPDATE identities SET refresh_due_at = ? WHERE issuer = ?", Date.now() - 1, ISSUER);
+      await refreshesDue();
       expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
       expect(await statusOf(administrator, session.user.id)).toBe("suspended");
     });
@@ -1012,7 +1093,7 @@ describe("Members only and SSO only together", () => {
       const viaMemberful = { user: signedIn.user, cookie: marys.headers.getSetCookie().find((cookie) => cookie.includes("session_token"))!.split(";")[0]! };
       expect(await signsIn(viaMemberful)).toBe(true);
       provider.revoked.add(katherine.sub);
-      await workspaceSql("UPDATE identities SET refresh_due_at = ? WHERE issuer = ?", Date.now() - 1, ISSUER);
+      await refreshesDue();
       expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
       expect(await signsIn(signedIn)).toBe(false);
       expect(await signsIn(viaMemberful)).toBe(true);
@@ -1123,13 +1204,11 @@ describe("Back-channel logout", () => {
 
 describe("Checking accounts with their refresh tokens", () => {
   const refreshed = () => workspaceSql("SELECT refresh_token, refresh_due_at FROM identities") as Promise<Array<{ refresh_token: string | null; refresh_due_at: number | null }>>;
-  const due = () => workspaceSql("UPDATE identities SET refresh_due_at = ?", Date.now() - 1);
-
   it("asks the provider again every hour, keeping the refresh token it gives in its place", async () => {
     await setUpWithSso();
     const session = await ssoSession(katherine);
     const [before] = await refreshed();
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     const [after] = await refreshed();
     expect(after!.refresh_token).not.toBe(before!.refresh_token);
@@ -1142,7 +1221,7 @@ describe("Checking accounts with their refresh tokens", () => {
     const administrator = await setUpWithSso();
     const session = await ssoSession(katherine);
     provider.revoked.add(katherine.sub);
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(session)).toBe(false);
     expect(await refreshed()).toEqual([{ refresh_token: null, refresh_due_at: null }]);
@@ -1168,7 +1247,7 @@ describe("Checking accounts with their refresh tokens", () => {
     await setUpWithSso();
     const session = await ssoSession(katherine);
     provider.revoked.add(katherine.sub);
-    await due();
+    await refreshesDue();
     const { release, lined } = await holdChanges();
     const signingIn = signInWithSso(katherine);
     let checking: Promise<boolean>;
@@ -1192,7 +1271,7 @@ describe("Checking accounts with their refresh tokens", () => {
     const session = await ssoSession(katherine);
     provider.revoked.add(katherine.sub);
     provider.signInWithoutRefreshToken = true;
-    await due();
+    await refreshesDue();
     const { release, lined } = await holdChanges();
     const signingIn = signInWithSso(katherine);
     let checking: Promise<boolean>;
@@ -1228,7 +1307,7 @@ describe("Checking accounts with their refresh tokens", () => {
     const administrator = await setUpWithSso();
     const member = await connectedGrace(administrator);
     provider.revoked.add(gracesAccount.sub);
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(member)).toBe(false);
     expect(await statusOf(administrator, member.user.id)).toBe("active");
@@ -1240,7 +1319,7 @@ describe("Checking accounts with their refresh tokens", () => {
     const invited = await connectedGrace(administrator, joinWithInvitation);
     const signedIn = await ssoSession(gracesAccount);
     provider.revoked.add(gracesAccount.sub);
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(signedIn)).toBe(false);
     expect(await signsIn(invited)).toBe(true);
@@ -1251,7 +1330,7 @@ describe("Checking accounts with their refresh tokens", () => {
     const member = await connectedGrace(administrator);
     await turn(administrator, { ssoSignIn: false });
     provider.revoked.add(gracesAccount.sub);
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(member)).toBe(true);
   });
@@ -1262,7 +1341,7 @@ describe("Checking accounts with their refresh tokens", () => {
     provider.userinfoDown = true;
     // The ID token alone says no groups, as a provider that gives them only at its userinfo endpoint's does.
     provider.idToken = { groups: undefined };
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(session)).toBe(true);
     expect(await statusOf(administrator, session.user.id)).toBe("active");
@@ -1276,7 +1355,7 @@ describe("Checking accounts with their refresh tokens", () => {
     await setUpWithSso();
     const session = await ssoSession(katherine);
     provider.refreshWithoutIdToken = true;
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(session)).toBe(true);
     const [row] = (await workspaceSql("SELECT refresh_due_at, refresh_failing_since FROM identities")) as Array<{ refresh_due_at: number; refresh_failing_since: number | null }>;
@@ -1288,7 +1367,7 @@ describe("Checking accounts with their refresh tokens", () => {
     const administrator = await setUpWithSso({ allowedGroups: "staff" });
     const session = await ssoSession(katherine);
     provider.people.set(katherine.sub, { ...katherine, groups: ["alumni"] });
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(session)).toBe(false);
     expect(await statusOf(administrator, session.user.id)).toBe("suspended");
@@ -1302,7 +1381,7 @@ describe("Checking accounts with their refresh tokens", () => {
     const administrator = await setUpWithSso({ allowedGroups: "staff" });
     const session = await ssoSession(katherine);
     provider.people.set(katherine.sub, { ...katherine, groups: undefined });
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(session)).toBe(false);
     expect(await statusOf(administrator, session.user.id)).toBe("suspended");
@@ -1314,7 +1393,7 @@ describe("Checking accounts with their refresh tokens", () => {
     provider.people.set(katherine.sub, { ...katherine, groups: ["visitors"] });
     let answer!: () => void;
     provider.refreshing = new Promise((resolve) => (answer = resolve));
-    await due();
+    await refreshesDue();
     const checking = runDurableObjectAlarm(workspaceStub());
     await vi.waitFor(() => expect(tokenRequests().some(({ body }) => new URLSearchParams(body).get("grant_type") === "refresh_token")).toBe(true));
     expect((await api(SSO_SETTINGS_PATH, { method: "DELETE", headers: as(administrator) })).status).toBe(200);
@@ -1331,7 +1410,7 @@ describe("Checking accounts with their refresh tokens", () => {
     provider.userinfoDown = true;
     let answer!: () => void;
     provider.refreshing = new Promise((resolve) => (answer = resolve));
-    await due();
+    await refreshesDue();
     const checking = runDurableObjectAlarm(workspaceStub());
     await vi.waitFor(() => expect(tokenRequests().some(({ body }) => new URLSearchParams(body).get("grant_type") === "refresh_token")).toBe(true));
     expect((await saveSso(administrator, { allowedGroups: "staff" })).status).toBe(200);
@@ -1342,7 +1421,7 @@ describe("Checking accounts with their refresh tokens", () => {
     expect(dueAt).toBeLessThanOrEqual(Date.now() + 5 * 60 * 1000);
     // Asked again by the card as it is, with the userinfo endpoint up, she's in a group it lets in.
     provider.userinfoDown = false;
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await statusOf(administrator, session.user.id)).toBe("active");
     expect(await signsIn(session)).toBe(true);
@@ -1355,7 +1434,7 @@ describe("Checking accounts with their refresh tokens", () => {
     provider.people.set(katherine.sub, { ...katherine, groups: ["visitors"] });
     let answer!: () => void;
     provider.refreshing = new Promise((resolve) => (answer = resolve));
-    await due();
+    await refreshesDue();
     const checking = runDurableObjectAlarm(workspaceStub());
     await vi.waitFor(() => expect(tokenRequests().some(({ body }) => new URLSearchParams(body).get("grant_type") === "refresh_token")).toBe(true));
     expect((await saveSso(administrator, { clientId: "another-app", clientSecret: "another-app-secret", allowedGroups: "staff" })).status).toBe(200);
@@ -1369,11 +1448,11 @@ describe("Checking accounts with their refresh tokens", () => {
     const session = await ssoSession(katherine);
     provider.refreshWithoutIdToken = true;
     provider.people.set(katherine.sub, { ...katherine, groups: undefined });
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(session)).toBe(true);
     provider.people.set(katherine.sub, { ...katherine, groups: ["visitors"] });
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await statusOf(administrator, session.user.id)).toBe("suspended");
   });
@@ -1382,7 +1461,7 @@ describe("Checking accounts with their refresh tokens", () => {
     const administrator = await setUpWithSso();
     const session = await ssoSession(katherine);
     provider.down = true;
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await signsIn(session)).toBe(true);
     const [{ refresh_failing_since: since }] = (await workspaceSql("SELECT refresh_failing_since FROM identities")) as [{ refresh_failing_since: number }];
@@ -1398,13 +1477,13 @@ describe("Checking accounts with their refresh tokens", () => {
     await setUpWithSso();
     const session = await ssoSession(katherine);
     provider.signWith = forgedKey;
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     const failing = async () => ((await workspaceSql("SELECT refresh_failing_since FROM identities")) as [{ refresh_failing_since: number | null }])[0].refresh_failing_since;
     expect(await failing()).not.toBeNull();
     expect(await signsIn(session)).toBe(true);
     provider.signWith = firstKey;
-    await due();
+    await refreshesDue();
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(await failing()).toBeNull();
   });
@@ -1413,7 +1492,7 @@ describe("Checking accounts with their refresh tokens", () => {
     await setUpWithSso({ only: true });
     await ssoSession(katherine);
     const [before] = await refreshed();
-    await due();
+    await refreshesDue();
     const settings = await storedSettings();
     const sso = settings.sso as Record<string, unknown>;
     await workspaceSql("UPDATE accounts SET settings = ?", JSON.stringify({ ...settings, sso: { ...sso, client_secret: "not-a-sealed-secret" } }));
@@ -1430,7 +1509,7 @@ describe("Checking accounts with their refresh tokens", () => {
     await setUpWithSso();
     const session = await ssoSession(katherine);
     const [before] = await refreshed();
-    await due();
+    await refreshesDue();
     provider.down = true;
     // A discovery document read within the hour is kept, so the token endpoint is what doesn't answer.
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);

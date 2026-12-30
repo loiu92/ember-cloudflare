@@ -1,5 +1,6 @@
+import { personPath } from "@/hooks/use-route";
 import { useState } from "react";
-import { guestSignInLink, type RoomGuest, type RoomId, type RoomPerson, type UserId } from "@ember/protocol";
+import { type RoomGuest, type RoomId, type RoomPerson, type UserId } from "@ember/protocol";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FIELD_INPUT } from "@/components/field";
@@ -10,7 +11,7 @@ import { NOTE, SELECT } from "./model-picker";
 
 // The guests panel of a room's settings, for whoever can change the room: the room's guests, each with
 // when their stay ends, a way to extend or end it, and the form that adds a guest. A guest is in this
-// room and nothing else, and signs in with just their name, until the stay picked here ends. Boxed as
+// room and nothing else, and signs in by link, until the stay picked here ends. Boxed as
 // the room's other panels are.
 
 /** The picker's value for "Custom…", whose time is picked in a field of its own, apart from no span picked yet. */
@@ -52,7 +53,7 @@ interface Props {
 
 /** A room's guests: each one's stay, extending or ending it, and the form that adds a guest. */
 export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props) {
-  /** What the add form's fields hold, the name as the guest will sign in with it. */
+  /** What the add form's fields hold, the name as it appears in the room. */
   const [name, setName] = useState("");
   const [picked, setPicked] = useState("");
   /** What the add form's custom field holds, as a date-time field gives it. */
@@ -134,7 +135,7 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
         <Hourglass className="size-4" />
         Guests
       </h2>
-      <p>A guest is in this room and nothing else, and signs in with just their name, until the stay you pick ends.</p>
+      <p>A guest can access only this room until their stay ends. Open their profile to copy their sign-in link. Share it privately.</p>
       {guests.length > 0 && (
         <ul className="flex flex-col gap-3" data-testid="guest-list">
           {guests.map((guest) => {
@@ -144,7 +145,7 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
               <li key={guest.id} className="flex flex-col gap-1.5" data-user-id={guest.id}>
                 <div className="flex items-center gap-2">
                   <Hourglass className="size-[1.1em] shrink-0 text-muted-foreground" />
-                  <span className="truncate text-sm font-[550]">{guest.name}</span>
+                  <a className="truncate text-sm font-[550] underline" href={personPath(guest.id)}>{guest.name}</a>
                   <span className="text-sm text-muted-foreground">Guest until {UNTIL_FORMAT.format(new Date(guest.guestUntil!))}</span>
                 </div>
                 <div className="flex flex-col gap-1.5">
@@ -232,8 +233,7 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
           />
         )}
         <p id="guest_until_note" className={NOTE}>
-          The guest signs in with just the name you give them, and stops at their stay's end. Send them to{" "}
-          {guestSignInLink(location.origin)} to sign in with it.
+          Sign-in links expire after four hours. You can copy a fresh link from the guest’s profile while their stay is active.
         </p>
         <Button type="submit" disabled={busy.add || name.trim() === ""} className="h-[42px] rounded-[9px] font-[550] touch:h-11">
           Add guest

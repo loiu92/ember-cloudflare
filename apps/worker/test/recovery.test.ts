@@ -4,11 +4,11 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { credentialsFor, newSessionToken } from "../src/auth";
 import type { Env } from "../src/env";
+import worker from "../src/index";
 import { verifyPassword } from "../src/passwords";
 import type { Workspace } from "../src/workspace";
 import type { WorkspaceStore } from "../src/workspace-store";
 import { api, closeOf, connect, cookieOf, freshDeploy, freshRoom, openWorkspaceSocket, origin, pushBrowser, settle, shown, upgrade, workspaceSql, workspaceStub, type Session } from "./support";
-import worker from "../src/index";
 
 const ada = { name: "Ada Lovelace", emailAddress: "ada@example.com", password: "analytical engine" };
 const grace = { name: "Grace Hopper", emailAddress: "grace@example.com", password: "compiler design" };
@@ -293,5 +293,55 @@ describe("Reset a password from the server", () => {
     expect((await api(`/api/rooms/${lobby}/socket`, upgrade(member.cookie))).status).toBe(401);
     expect(logged).toHaveBeenCalledWith("POST /api/recovery/reset-password failed:", "500 Internal Server Error");
     expect(JSON.stringify(logged.mock.calls)).not.toMatch(new RegExp(`${TOKEN}|new password`));
+  });
+
+  it("emails a link-free password-changed alert for an active account when email is configured, and skips deactivated ones", async () => {
+    const { withWorkspaceEnv } = await import("./support");
+    const administrator = await setUp();
+    await joinAsGrace();
+    expect(
+      (
+        await api("/api/account", {
+          method: "PATCH",
+          headers: { Cookie: administrator.cookie },
+          body: JSON.stringify({ emailFrom: "Ember <ember@example.com>" }),
+        })
+      ).status,
+    ).toBe(200);
+
+    const sent: EmailMessageBuilder[] = [];
+    const binding = {
+      send: async (message: EmailMessageBuilder) => {
+        sent.push(message);
+        return { messageId: `<${crypto.randomUUID()}@example.com>` };
+      },
+    } as unknown as SendEmail;
+
+    await withWorkspaceEnv({ EMAIL: binding }, async () => {
+      expect((await recover({ emailAddress: grace.emailAddress, password: "new password" })).status).toBe(200);
+      await runInDurableObject(workspaceStub(), async (instance: Workspace) => {
+        const { emailsOnTheirWay } = instance as unknown as { emailsOnTheirWay: Map<string, { last: Promise<unknown> }> };
+        await Promise.all(Array.from(emailsOnTheirWay.values(), ({ last }) => last));
+      });
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      to: grace.emailAddress,
+      subject: "Your password at Ember was changed",
+      headers: { "Auto-Submitted": "auto-generated", "X-Entity-Ref-ID": expect.any(String) as unknown },
+    });
+    expect(sent[0]!.html).not.toMatch(/<a\b/i);
+
+    // Deactivated accounts are reset without emailing.
+    await workspaceSql("UPDATE users SET status = 1 WHERE email_address = ?", grace.emailAddress);
+    sent.length = 0;
+    await withWorkspaceEnv({ EMAIL: binding }, async () => {
+      expect((await recover({ emailAddress: grace.emailAddress, password: "another password" })).status).toBe(200);
+      await runInDurableObject(workspaceStub(), async (instance: Workspace) => {
+        const { emailsOnTheirWay } = instance as unknown as { emailsOnTheirWay: Map<string, { last: Promise<unknown> }> };
+        await Promise.all(Array.from(emailsOnTheirWay.values(), ({ last }) => last));
+      });
+    });
+    expect(sent).toEqual([]);
   });
 });

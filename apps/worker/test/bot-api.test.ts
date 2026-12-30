@@ -1,13 +1,48 @@
-import { HISTORY_PAGE_SIZE, MAX_BOOST_LENGTH, MAX_MESSAGE_HTML_LENGTH, MAX_MESSAGE_LENGTH, MESSAGE_TOO_LONG, type BotAnswer, type BotSettings, type Directory, type DirectRoom, type Me, type NewWorkspace, type RoomId, type SearchResults } from "@ember/protocol";
+import {
+  HISTORY_PAGE_SIZE,
+  MAX_BOOST_LENGTH,
+  MAX_MESSAGE_HTML_LENGTH,
+  MAX_MESSAGE_LENGTH,
+  MESSAGE_TOO_LONG,
+  type BotAnswer,
+  type BotSettings,
+  type DirectRoom,
+  type Directory,
+  type Me,
+  type NewWorkspace,
+  type RoomId,
+  type SearchResults,
+} from "@ember/protocol";
 import { MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withoutBotKeys } from "../src/bots/api";
+import { MAX_MARKDOWN_LENGTH } from "../src/bots/markdown";
 import { NOT_FOUND } from "../src/chat-room";
 import type { Env } from "../src/env";
 import { AUTHORIZATION_TTL_MS } from "../src/revocations";
 import { COUNT_MESSAGES } from "../src/store";
 import { env } from "cloudflare:workers";
-import { api, apiWith, connect, cookieOf, createRoom, freshDeploy, objectSql, origin, post, recordedImage, roomSql, roomStub, settle, sharedD1, shown, startDirect, upload, workspaceSql, type Session } from "./support";
+import {
+  api,
+  apiWith,
+  connect,
+  cookieOf,
+  createRoom,
+  freshDeploy,
+  objectSql,
+  origin,
+  post,
+  recordedImage,
+  roomSql,
+  roomStub,
+  settle,
+  sharedD1,
+  shown,
+  startDirect,
+  upload,
+  workspaceSql,
+  type Session,
+} from "./support";
 
 const ada = { name: "Ada Lovelace", emailAddress: "ada@example.com", password: "analytical engine" };
 const grace = { name: "Grace Hopper", emailAddress: "grace@example.com", password: "compiler design" };
@@ -42,6 +77,16 @@ async function newKeyFor(administrator: Session, bot: BotSettings): Promise<BotS
   expect(response.status, await response.clone().text()).toBe(200);
   return ((await response.json()) as BotAnswer).bot;
 }
+
+/** `text` as a pattern that matches it alone. */
+const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The address the bot API gives `bot` for room `room`'s file at `url`: the file's address under the
+ * room's address for bots, with a key for that file alone where the bot's own goes.
+ */
+const botFileAddress = (room: RoomId, bot: Pick<BotSettings, "id">, url: string) =>
+  expect.stringMatching(new RegExp(`^${literally(`${origin}/rooms/${room}/${bot.id}-`)}[0-9a-f]{32}${literally(`/files/${url.split("/").slice(3).join("/")}`)}$`));
 
 /** Sets Ember up with a bot, which is in first run's general room. */
 async function withBot() {
@@ -361,6 +406,53 @@ describe("Bots post messages", () => {
     expect((await inRoom.next("message.created")).message.plainText).toBe("Deploy finished 🚀 ünïcödé");
   });
 
+  it("reads a text/markdown body as Markdown, and any other as markup, as Campfire does", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    const markdown = "**Standup**\n- [Fix order](https://example.com/1): *High*\n- `deploy` pending";
+
+    expect((await postAs(bot.key, general, markdown, { "Content-Type": "text/markdown; charset=utf-8" })).status).toBe(201);
+    const { message } = await inRoom.next("message.created");
+    expect(message.body).toBe(
+      '<p><strong>Standup</strong></p><ul><li><a href="https://example.com/1">Fix order</a>: <em>High</em></li><li><code>deploy</code> pending</li></ul>',
+    );
+
+    await postAs(bot.key, general, markdown, { "Content-Type": "Text/Markdown" });
+    expect((await inRoom.next("message.created")).message.body).toBe(message.body);
+    await postAs(bot.key, general, "**Standup**");
+    expect((await inRoom.next("message.created")).message.body).toBe("**Standup**");
+  });
+
+  it("answers 413 to Markdown whose markup would be longer than a message's, posted or edited, however short it's written", async () => {
+    const { bot, general } = await withBot();
+    // One long address, written once and linked from every use, far outgrows its Markdown.
+    const markdown = `${"[x][r] ".repeat(100)}\n\n[r]: https://example.com/${"a".repeat(5_000)}`;
+    expect(markdown.length).toBeLessThanOrEqual(MAX_MARKDOWN_LENGTH);
+    // So does a table whose rows each write a cell of the header's 1,500.
+    const table = [`|${"h|".repeat(1_500)}`, `|${"-|".repeat(1_500)}`, ...Array<string>(2_990).fill("a")].join("\n");
+    expect(table.length).toBeLessThanOrEqual(MAX_MARKDOWN_LENGTH);
+    const headers = { "Content-Type": "text/markdown" };
+
+    expect((await postAs(bot.key, general, markdown, headers)).status).toBe(413);
+    expect((await postAs(bot.key, general, table, headers)).status).toBe(413);
+    const id = await posted(bot.key, general, "Deploying...");
+    expect((await editAs(bot.key, general, id, markdown, "PATCH", headers)).status).toBe(413);
+    expect((await editAs(bot.key, general, id, table, "PATCH", headers)).status).toBe(413);
+    expect((await storedIn(general)).map((message) => message.body)).toEqual(["Deploying..."]);
+  });
+
+  it("answers 413 to more Markdown than a Slack payload's markdown blocks hold, posted or edited, though as text it would fit", async () => {
+    const { bot, general } = await withBot();
+    const longest = "a".repeat(MAX_MARKDOWN_LENGTH);
+    const headers = { "Content-Type": "text/markdown" };
+
+    expect((await postAs(bot.key, general, `${longest}a`, headers)).status).toBe(413);
+    expect((await postAs(bot.key, general, longest, headers)).status).toBe(201);
+    const id = await posted(bot.key, general, "Deploying...");
+    expect((await editAs(bot.key, general, id, `${longest}a`, "PATCH", headers)).status).toBe(413);
+    expect((await storedIn(general)).map((message) => message.body)).toEqual([`<p>${longest}</p>`, "Deploying..."]);
+  });
+
   it("answers 201 with an empty body and the message's permalink, on the host it was asked at", async () => {
     const { bot, general } = await withBot();
     const response = await postAs(bot.key, general, "Hello!");
@@ -605,21 +697,61 @@ describe("Bots read messages", () => {
     expect(first).not.toHaveProperty("attachment");
     expect(second).toMatchObject({
       id: message.id,
-      attachment: { filename: "moon.jpg", content_type: "image/jpeg", byte_size: message.attachment.byteSize, url: `${origin}${message.attachment.url}` },
+      attachment: { filename: "moon.jpg", content_type: "image/jpeg", byte_size: message.attachment.byteSize, url: botFileAddress(general, bot, message.attachment.url) },
     });
     expect(Object.keys(second!)).toEqual(["id", "created_at", "body", "attachment", "creator", "room", "url"]);
-    expect(second!.attachment!.url).not.toContain(bot.key);
-    expect(body).not.toContain(bot.key);
+    expect(body).not.toContain(tokenOf(bot));
 
     const file = await apiWith({}, second!.attachment!.url);
     expect(file.status).toBe(200);
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(recordedImage("moon-thumb.jpg"));
+    // Where people open it, it opens only for someone signed in.
+    expect((await api(message.attachment.url, { redirect: "manual" })).status).toBe(302);
 
     // A bot reads no file in a room it isn't in, as it reads nothing there.
     const secrets = await createRoom("Secrets", { closedTo: [administrator.user.id], as: administrator });
     await upload(administrator, secrets.id, "plans.jpg", recordedImage("moon-thumb.jpg"));
     const refused = await readAs(bot.key, secrets.id);
     expect([refused.status, await refused.text()]).toEqual([404, ""]);
+  });
+
+  it("opens a file for a bot with its address's key for that file, which opens nothing else, only while the key it was given with does", async () => {
+    const { administrator, bot, general } = await withBot();
+    const room = await createRoom("Launch", { closedTo: [administrator.user.id, bot.id], as: administrator });
+    const moon = await upload(administrator, room.id, "moon.jpg", recordedImage("moon-thumb.jpg"));
+    const earth = await upload(administrator, room.id, "earth.png", recordedImage("earth-thumb.png"));
+    const addressFor = async (key: string, { id }: { id: string }) => (await listedBy(key, room.id)).find((message) => message.id === id)!.attachment!.url;
+    const moonAddress = await addressFor(bot.key, moon);
+    const fileKey = new URL(moonAddress).pathname.split("/")[3]!;
+    const shown = await apiWith({}, moonAddress);
+    expect(shown.status).toBe(200);
+    // As a browser's file goes: without a page's policy, which Chrome's PDF viewer is particular about, or Campfire's version.
+    expect([shown.headers.has("Content-Security-Policy"), shown.headers.has("X-Version"), shown.headers.get("Cache-Control")]).toEqual([false, false, "max-age=3600, private"]);
+    const head = await apiWith({}, moonAddress, { method: "HEAD" });
+    expect([head.status, head.headers.get("Content-Length")]).toEqual([200, String(moon.attachment.byteSize)]);
+
+    // It's no key to the room's messages, nor to its other files, nor to the file under another room's address.
+    expect((await readAs(fileKey, room.id)).status).toBe(401);
+    expect((await postAs(fileKey, room.id, "Hello")).status).toBe(401);
+    const earthAddress = await addressFor(bot.key, earth);
+    expect((await apiWith({}, earthAddress.replace(/^(.+?\/rooms\/[^/]+\/)[^/]+/, `$1${fileKey}`))).status).toBe(401);
+    expect((await apiWith({}, moonAddress.replace(`/rooms/${room.id}/`, `/rooms/${general}/`))).status).toBe(404);
+    const unsigned = await apiWith({}, moonAddress.replace(/\/[^/]+\/moon\.jpg$/, "/signature/moon.jpg"));
+    expect([unsigned.status, await unsigned.text()]).toEqual([404, ""]);
+
+    // Once the bot has a new key, its old key's addresses open nothing, and its new key's do.
+    const renewed = await newKeyFor(administrator, bot);
+    const stale = await apiWith({}, moonAddress);
+    expect([stale.status, await stale.json()]).toEqual([401, { error: "Unknown bot key" }]);
+    const renewedAddress = await addressFor(renewed.key, moon);
+    expect(renewedAddress).not.toBe(moonAddress);
+    expect((await apiWith({}, renewedAddress)).status).toBe(200);
+
+    // Nor once it's taken out of the room.
+    const takeBotOut = JSON.stringify({ kind: "closed", memberIds: [administrator.user.id] });
+    expect((await api(`/api/rooms/${room.id}`, { method: "PATCH", headers: { Cookie: administrator.cookie }, body: takeBotOut })).status).toBe(200);
+    const out = await apiWith({}, renewedAddress);
+    expect([out.status, await out.text()]).toEqual([404, ""]);
   });
 
   it("gives addresses on the host each request came to", async () => {
@@ -689,6 +821,14 @@ describe("Bots edit and delete their messages", () => {
 
     const json = await api(messagePath(general, bot.key, id, ".json"), { method: "PATCH", body: "Shipped." });
     expect([json.status, ((await json.json()) as ListedMessage).body.plain_text]).toEqual([200, "Shipped."]);
+  });
+
+  it("reads an edit's text/markdown body as Markdown", async () => {
+    const { bot, general } = await withBot();
+    const id = await posted(bot.key, general, "Deploying...");
+    const response = await editAs(bot.key, general, id, "Deployed **v2**", "PATCH", { "Content-Type": "text/markdown" });
+    expect(((await response.json()) as ListedMessage).body.plain_text).toBe("Deployed v2");
+    expect((await storedIn(general))[0]!.body).toBe("<p>Deployed <strong>v2</strong></p>");
   });
 
   it("leaves a message saved as it was as it was, its update time included", async () => {
@@ -918,6 +1058,8 @@ describe("Bot keys in logs", () => {
     const twice = withoutBotKeys("/rooms/1/5-Ab3xK9mQz1Rt/messages and /rooms/2/6-Cd4yL0nR2St7/messages.json");
     expect(twice).toBe("/rooms/1/[FILTERED]/messages and /rooms/2/[FILTERED]/messages.json");
     expect(withoutBotKeys("DELETE /rooms/1/5-Ab3xK9mQz1Rt/messages/9/boosts/11")).toBe("DELETE /rooms/1/[FILTERED]/messages/9/boosts/11");
+    // A file's key for a bot, in its key's place.
+    expect(withoutBotKeys("GET /rooms/1/5-0123456789abcdef0123456789abcdef/files/abc/def/moon.jpg")).toBe("GET /rooms/1/[FILTERED]/files/abc/def/moon.jpg");
     for (const path of ["/rooms/1", "/rooms/1/@5", "/api/rooms/1/socket", "/rooms/1/messages"]) expect(withoutBotKeys(path)).toBe(path);
   });
 

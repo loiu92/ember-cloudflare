@@ -2,6 +2,7 @@ import { DELETED_PERSON_NAME, type Card, type DirectoryUser, type User } from "@
 import { OPEN_REPORTS_LISTED, type HandledReports, type Report, type ReportedMessage, type ReportedPerson, type Reports } from "@ember/protocol/reports";
 import { bodyFromPlainText } from "@ember/richtext/dom";
 import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PeopleContext, type People } from "@/hooks/use-directory";
 import { ApiError } from "@/lib/api";
@@ -9,7 +10,6 @@ import { dateTimeLabel } from "@/lib/messages";
 import { CONFIRM_REMOVE } from "./people-list";
 import { CONFIRM_BAN } from "./person-page";
 import { CONFIRM_DELETE, DELETED_WITH_ACCOUNT, ReportsList } from "./reports-list";
-import userEvent from "@testing-library/user-event";
 
 const listed = (user: User, changes: Partial<DirectoryUser> = {}): DirectoryUser => ({ ...user, bio: null, role: "member", status: "active", avatarUrl: `/users/${user.id}/avatar`, ...changes });
 const directory = (...people: DirectoryUser[]): People => new Map(people.map((person) => [person.id, person]));
@@ -58,7 +58,7 @@ const ofPerson = (id: string, person: ReportedPerson, changes: Partial<Report> =
 const handledAs = (report: Report, outcome: NonNullable<Report["handled"]>["outcome"], by = "ada", at = "2026-11-17T11:00:00.000Z"): Report => ({ ...report, handled: { by, at, outcome } });
 
 const GRACES = ofMessage("r1", reportedMessage({ id: "grace", name: "Grace" }), { note: "Keeps posting this" });
-const KAYS = ofPerson("r2", { id: "kay", name: "Kay", bio: "Buy followers" });
+const KAYS = ofPerson("r2", { id: "kay", name: "Kay", bio: "Buy followers", website: "https://followers.example/cheap" });
 const CARDS: Card[] = [
   { source: "blocks", parts: [{ kind: "image", image: { url: "https://example.com/prize.png", alt: "A prize" } }] },
   {
@@ -133,6 +133,10 @@ describe("Reports", () => {
     expect(within(kays).getByRole("link", { name: "Kay" })).toHaveAttribute("href", "/users/kay");
     expect(kays).toHaveTextContent("Kay (now Kay Smith)");
     expect(kays).toHaveTextContent("Buy followers");
+    // Her website's whole address, as she gave it, opening in a new tab.
+    const website = within(kays).getByRole("link", { name: "https://followers.example/cheap" });
+    expect(website).toHaveAttribute("href", "https://followers.example/cheap");
+    expect(website).toHaveAttribute("target", "_blank");
   });
 
   it("shows a direct message's report without naming it, with its file by name, a bot's cards, which can't act here, and that it was edited", async () => {
