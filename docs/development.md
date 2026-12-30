@@ -11,6 +11,7 @@ and how it's tested. The [self-hosting guide](self-hosting.md) covers deploying 
 |---|---|---|
 | `apps/web` | `@ember/web` | React + Vite + Tailwind CSS v4 + shadcn/ui. The workspace UI. |
 | `apps/worker` | `@ember/worker` | The Worker (`/api/*`, `/up`, the app's pages with Campfire's headers and error pages, the web app manifest, static assets) and the `ChatRoom`, `Workspace`, `SearchIndex`, `PasswordHasher`, `Unfurler`, `AppConnector` and `OutsideAi` Durable Objects. |
+| `apps/desktop` | `ember-desktop` | The desktop app for Mac, Windows and Linux: Electron around each Ember site's own web app. It installs, builds and is tested on its own, outside the workspace, so installing Ember never downloads Electron ([`apps/desktop/README.md`](../apps/desktop/README.md)). |
 | `packages/protocol` | `@ember/protocol` | WebSocket frame types and validation shared by both, and the addresses of the app's pages. |
 | `packages/richtext` | `@ember/richtext` | Message bodies as Campfire's Action Text reads them: sanitizing, plain text, mentions and emoji-only bodies, golden-tested against a corpus of Campfire's Rails outputs. |
 
@@ -62,6 +63,29 @@ Where messages live, each room's Durable Object SQLite or one D1 database, is a 
 [Storage](self-hosting.md#storage-durable-object-sqlite-or-d1) in the self-hosting guide says how each
 works, and [`docs/database.md`](database.md) compares the schema with Campfire's.
 
+## Hangs were huddles
+
+Hangs were called huddles until December 2026. What people see says hang, and so do the code's own
+names, but what reaches past one deploy of one object keeps the old name, since renaming it would
+break what's already out:
+
+- What's stored: the tables and columns (`past_huddles`, `changed_huddles`, `messages.huddle`,
+  `rooms.huddles_allowed`, the `huddle_*` columns), released migrations, and the account settings'
+  JSON (`huddles`, `huddle_cameras`, `huddle_screens`, `huddle_video`).
+- What the browser and the Worker say to each other, which a tab left open across a deploy, and an
+  object still on the old code for minutes after one, speak too: frame types (`huddle.*`,
+  `huddles.changed`, `room.huddle`), JSON fields (`huddles`, `huddle`, `huddleCameras`,
+  `canChangeHuddles` and the like), the `/api` addresses that end in `huddle`, `huddles` or
+  `huddle-sounds`, and the Worker's `X-Ember-Huddle` header to rooms.
+- What outlives a deploy in an object or a browser: a hang's sockets' tag and attachment, which
+  hibernation keeps, the room's storage keys (`huddleMessage`, `huddleUnclosed`, `huddleRoom`), and
+  the browser's `ember:huddle-*` keys and the `ember-huddle-ring` lock its tabs take turns ringing by.
+- The Workspace's methods that rooms and the Worker call, such as `reportHuddle` and `pastHuddles`.
+
+The addresses of links shared before, `/huddles`, `/rooms/<id>/huddle` and `#huddles-settings`, still
+open what's at `/hangs`, `/rooms/<id>/hang` and `#hangs-settings` now, and the `/huddle` command, as
+Slack calls it, runs `/hang`.
+
 ## Browser tests
 
 `e2e/` drives the production build in Chromium, and in Safari's engine, WebKit, against
@@ -70,7 +94,9 @@ works, and [`docs/database.md`](database.md) compares the schema with Campfire's
 from `e2e/projects/` and its specs under `e2e/tests/<suite>/`. The fixtures have Playwright send a
 test's request again, once, should its connection be reset: `wrangler dev` closes a connection that
 has been idle for five seconds, and a request sent at that moment, on one Playwright kept open, is
-lost before the server reads it.
+lost before the server reads it. `wrangler dev` also waits for the disk as it writes, holding every
+other request meanwhile, so CI keeps `e2e/.wrangler` in memory: a disk busy for a few seconds would
+otherwise hold a page for longer than its test waits.
 
 ```sh
 pnpm --filter @ember/e2e exec playwright install chromium   # once
@@ -105,12 +131,17 @@ where they pass.
 Before the other suites start, the `first-run` project sets up the test server through the Set up
 Ember page, as its first visitor would. The `workspace-settings` suites, which change the whole
 workspace, get a second server, over HTTPS, which the same first run sets up. Their browsers have a
-made-up microphone, camera and screen to share, for the huddles spec, whose stand-in for Cloudflare's
+made-up microphone, camera and screen to share, for the hangs spec, whose stand-in for Cloudflare's
 Realtime SFU (`e2e/tests/workspace-settings/fake-sfu.ts`) passes what each browser says and shows on
-to the others through a page of its own, so a huddle there is heard and seen for real, each camera
-in whichever of its two sizes the room asks for. It answers for Cloudflare's TURN service too, with
+to the others through a page of its own, so a hang there is heard and seen for real, each camera
+in whichever of its sizes the room asks for. It answers for Cloudflare's TURN service too, with
 servers at an address where nothing listens, so the spec sees which servers each tab's connections
-go by, and nothing is relayed.
+go by, and nothing is relayed. The ways-to-join spec runs there before the rest, since Ember stops
+anyone signing up without a link once 50 people have joined in the hour, as the other specs' new
+people soon have. First run turns Show a message when people join rooms off on both servers, and
+on the main one signs in 20 people with just a name, so that someone joining with the link puts no
+line in another test's rooms; a spec that looks at join lines uses a private room, or turns the
+switch on while it does.
 
 The features suite (`e2e/tests/features/`) has a spec per area of the app. Each test gets rooms of
 its own, and `members.signIn` opens a browser per person, so tests can chat, react and watch
@@ -127,6 +158,10 @@ which an install prompt shows: a few people chatting, on a phone. `pnpm screensh
 `apps/web/public/screenshots/`, and every other run with the test's results, so they keep working.
 
 ## Releasing
+
+The copy updater trusts the first-parent history of this repository's `main` branch. Require review
+for changes to `main`, and restrict creation, movement and deletion of release tags (`v*`) to the
+release workflow and trusted maintainers.
 
 Ember's version is `version` in `apps/worker/package.json`, which the Worker reports in its
 `X-Version` header. A pull request that raises it is a release: once it's merged, the Release workflow
@@ -157,12 +192,29 @@ Cloudflare button for it and list what's changed since the release or beta befor
 offered it unless it asks for one, or runs an earlier beta ([Betas](self-hosting.md#betas)). The
 tests that name the release expect it named "0.5 beta 1". The release itself then sets `0.5.0`, and
 its notes list what's changed since the release before, as the copies it's offered come from there.
+A release whose list is long can open its notes with what's new in it, in words: the pull request that
+raises the version adds them as `docs/releases/<version>.md`, as `docs/releases/0.5.0.md` does, and the
+Release workflow puts them ahead of the list. Write [at]ember there, as [at]channel and the rest, never
+@ and the name, which GitHub reads in a release's notes as one of its accounts, and lists among the
+release's contributors.
 Ember's version is a release's or a beta's, which the Release workflow checks, since copies tell
 them apart by their tags and know no other kind.
+
+The desktop app (`apps/desktop`) isn't part of Ember's releases. It has a version of its own, and
+the Label workflow (`.github/workflows/label.yml`) labels a pull request that changes it alone
+`desktop`, which keeps it out of Ember's release notes: label one that changes it and a guide about
+it by hand. Its Mac app, signed and notarized, is published only to Ember's downloads, NYLLON LLC's R2
+bucket, when the Desktop workflow is run to publish it and the run is approved, and updates itself
+from there ([Publishing the Mac app](../apps/desktop/README.md#publishing-the-mac-app)). Windows' and
+Linux's aren't signed yet, so nothing offers a download of them, and their only builds are the Desktop
+workflow's, kept a week to try. It's never released on this repository's Releases page, nor are its
+builds attached to one of Ember's: General settings takes the latest release there for Ember's, and
+GitHub makes a newly published release the latest. Its tags, once it has releases,
+are named like `desktop/v1.0.0`, which no `v*` pattern matches.
 
 ## Performance
 
 `pnpm perf` load-tests the Worker under `wrangler dev` on both storage backends (latency,
-throughput, fan-out, room size, history paging, search, huddles) and measures how the web app loads
+throughput, fan-out, room size, history paging, search, hangs) and measures how the web app loads
 and renders a busy room. `perf/README.md` explains the scenarios and how to compare two runs; the numbers the
 suite started with are in `perf/baseline/report.md`.

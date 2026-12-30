@@ -84,6 +84,9 @@ describe("The workspace export", () => {
       { id: roomNamed(listed, "general").id, kind: "open", name: "general", icon: null, createdAt: expect.any(String) },
       { id: launch.id, kind: "closed", name: "Launch", icon: null, createdAt: expect.any(String), memberIds: [graceSession.user.id, linusSession.user.id] },
       { id: roomNamed(listed, "random").id, kind: "open", name: "random", icon: null, createdAt: expect.any(String) },
+      ...[graceSession, linusSession].map(({ user }) => ({
+        id: expect.any(String), kind: "direct", name: null, icon: null, createdAt: expect.any(String), memberIds: [administrator.user.id, user.id],
+      })),
       { id: together.id, kind: "direct", name: null, icon: null, createdAt: expect.any(String), memberIds: [graceSession.user.id, linusSession.user.id] },
       { id: toHerself.id, kind: "direct", name: null, icon: null, createdAt: expect.any(String), memberIds: [graceSession.user.id] },
     ]);
@@ -98,6 +101,7 @@ describe("The workspace export", () => {
     const adaTab = await connect(general.id, administrator);
     const graceTab = await connect(general.id, graceSession);
 
+    const initial = (await (await pageOf(general.id, administrator.cookie)).json()) as ExportedMessages;
     const greeted = await post(adaTab, "Good morning");
     const planning = await post(adaTab, "Let's plan the launch");
     const threadOnly = await reply(graceTab, planning, "Only the thread hears me");
@@ -118,7 +122,7 @@ describe("The workspace export", () => {
       if (message.id === kept.id && message.deleted) break;
     }
 
-    const everyId = [greeted.id, planning.id, threadOnly.id, alsoSent.id, edited.id, kept.id, grieving.id];
+    const everyId = [...initial.messages.map(({ id }) => id), greeted.id, planning.id, threadOnly.id, alsoSent.id, edited.id, kept.id, grieving.id];
     // Two at a time, pages small enough to walk the room with and come to its end.
     const walked: Message[] = [];
     let after: string | null = null;
@@ -141,10 +145,10 @@ describe("The workspace export", () => {
     expect(byId.get(kept.id)).toMatchObject({ deleted: true, body: "", plainText: "" });
     expect(byId.get(grieving.id)).toMatchObject({ parentId: kept.id });
 
-    // The endpoint answers the same, one page of the export's size, and an empty room, none.
+    // The endpoint answers the same, one page of the export's size, and the join line in random.
     const first = (await (await pageOf(general.id, administrator.cookie)).json()) as ExportedMessages;
     expect(first).toEqual({ messages: walked, hasMore: false });
-    expect(await (await pageOf(random.id, administrator.cookie)).json()).toEqual({ messages: [], hasMore: false });
+    expect(await (await pageOf(random.id, administrator.cookie)).json()).toMatchObject({ messages: [{ joined: true, creator: graceSession.user }], hasMore: false });
   });
 
   it("reaches the DMs and closed rooms nobody has open, and takes an administrator to ask", async () => {

@@ -83,7 +83,7 @@ async function writeExportTo(ember: Ember, session: Session, file: string): Prom
   // to one they can read — fails the export before any of the workspace is written into it, and
   // 0o600 keeps what is written to its owner alone.
   const stream = createWriteStream(temp, { flags: "wx", encoding: "utf8", mode: 0o600 });
-  const closed = once(stream, "close").catch(() => {});
+  const closed = new Promise<void>((resolve) => stream.once("close", resolve));
   // The file answers for itself wherever the export has got to: its failure rejects here even while
   // the script is away asking the Worker for more, instead of surfacing as a write that can't be
   // made, or not at all. It is heard once nothing is left waiting on it, so the quiet catch keeps it
@@ -99,6 +99,7 @@ async function writeExportTo(ember: Ember, session: Session, file: string): Prom
     stream.end();
     await Promise.race([once(stream, "finish"), failure]);
     await closed;
+    if (stream.errored) throw stream.errored;
     await rename(temp, file);
     return written;
   } catch (error) {
