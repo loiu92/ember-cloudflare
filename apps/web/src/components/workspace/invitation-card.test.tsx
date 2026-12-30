@@ -1,9 +1,9 @@
 import { TRANSLATIONS } from "@ember/protocol";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AccountContext } from "@/hooks/use-account";
 import { InvitationCard } from "./invitation-card";
-import userEvent from "@testing-library/user-event";
 
 const JOIN_CODE = "aB3d-Ef5h-iJ7k";
 const LINK = `http://localhost:3000/join/${JOIN_CODE}`;
@@ -145,7 +145,7 @@ describe("QR codes for links", () => {
 describe("Translation buttons", () => {
   it("has a translation button for its invitation once an administrator shows them", () => {
     render(
-      <AccountContext value={{ name: "Ember", tagline: "", hideTranslationButtons: false, customStyles: "", restrictRoomCreation: false, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true }}>
+      <AccountContext value={{ name: "Ember", tagline: "", hideTranslationButtons: false, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" }}>
         <InvitationCard joinCode={JOIN_CODE} onDismiss={dismiss} />
       </AccountContext>,
     );
@@ -158,7 +158,7 @@ describe("Workspace logo", () => {
   it("shows the workspace's logo in place of Ember's flame", () => {
     const logo = "/account/logo?v=20261017120000";
     render(
-      <AccountContext value={{ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, logo, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true }}>
+      <AccountContext value={{ name: "Ember", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" }}>
         <InvitationCard joinCode={JOIN_CODE} onDismiss={dismiss} />
       </AccountContext>,
     );

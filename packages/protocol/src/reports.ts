@@ -1,5 +1,3 @@
-
-
 // Reports, which anyone can make of someone else's message, or of someone for their name, picture or
 // bio, as Apple asks of every app where people post. The workspace's administrators hear of each, see
 // the message or the person as they were when reported, and delete the message, remove or ban whoever it
@@ -68,11 +66,13 @@ export interface ReportedMessage {
   accountDeleted?: true;
 }
 
-/** Someone as they were when reported: their name and bio, until they delete their account, which takes both from the report. */
+/** Someone as they were when reported: their name, bio and website, until they delete their account, which takes them from the report. */
 export interface ReportedPerson {
   id: UserId;
   name: string;
   bio: string | null;
+  /** Left out while they had none, as in reports from before profiles had one. */
+  website?: string;
   /** Set once they deleted their account. */
   accountDeleted?: true;
 }

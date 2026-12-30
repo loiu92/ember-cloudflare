@@ -1,3 +1,4 @@
+import { useInPageGrid } from "./page-grid";
 import { useEffect, useRef } from "react";
 import type { Me, Room, SavedItem } from "@ember/protocol";
 import { Bookmark, NavArrowRight, Trash, Xmark } from "@/components/icons/iconoir";
@@ -17,6 +18,7 @@ import { RoomMark, useSearchNames } from "./search-box";
  * and on phones the whole page, with Close in its header.
  */
 export function SavedPanel({ me, rooms, saves, onClose, onForget }: { me: Me; rooms: readonly Room[]; saves: SavedItem[] | null; onClose: () => void; onForget: (id: string) => void }) {
+  useInPageGrid("thread");
   const names = useSearchNames(me, rooms);
   // Opening the pane takes focus, as one that covers the room must, to its Close, which the drawer's
   // own closing leaves alone, since focus has gone somewhere by then.
@@ -78,6 +80,7 @@ type Names = ReturnType<typeof useSearchNames>;
  * and Remove, which forgets the save.
  */
 function SavedMessage({ save, room, me, names, onForget }: { save: SavedItem; room: Room | null; me: Me; names: Names; onForget: (id: string) => void }) {
+  useInPageGrid("thread");
   const { message } = save;
   const savedOn = new Date(save.createdAt);
   return (
