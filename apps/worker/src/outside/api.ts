@@ -9,10 +9,12 @@ import {
   grantedOutsideScopes,
   OUTSIDE_SCOPES,
   outsideScopesOf,
+  parsePreviewSites,
   type OutsideAiSettings,
   type OutsideAnswered,
   type OutsideAsk,
   type OutsideAsked,
+  type PreviewSites,
   type YourOutsideAi,
 } from "@ember/protocol/outside";
 import { clientOf, credentialsOf, newSessionToken, tokenDigest } from "../auth";
@@ -123,7 +125,7 @@ async function described(request: Request, env: Env, document: (origin: string, 
 async function registerApp(request: Request, env: Env): Promise<Response> {
   const registration = registrationOf(await jsonBodyOf(request));
   if ("error" in registration) return oauthError(registration.error, registration.error_description);
-  const registered = await workspace(env).registerOutsideClient(registration, clientOf(request).ip);
+  const registered = await workspace(env).registerOutsideClient(registration, clientOf(request, env).ip);
   if (registered === "off") return notFound();
   if (registered === "limited") return oauthError("too_many_requests", "Too many apps have registered from this address. Try again in an hour.", 429);
   if (registered === "full") return oauthError("temporarily_unavailable", "Ember has as many apps registered as it keeps. Try again later.", 503);
@@ -315,4 +317,14 @@ export async function changeOutsideAi(request: Request, env: Env): Promise<Respo
   const settings = credentials && (await workspace(env).changeOutsideAi(credentials, body.on));
   if (settings === null) return problem(401, NOT_SIGNED_IN);
   return settings === "forbidden" ? problem(403, OUTSIDE_FORBIDDEN) : Response.json(settings satisfies OutsideAiSettings, { headers: PRIVATE });
+}
+
+/** `PUT /api/account/outside_ai/preview_sites`: lists the sites whose links Ember previews in what AI apps send, for administrators. */
+export async function changePreviewSites(request: Request, env: Env): Promise<Response> {
+  const listed = parsePreviewSites(await jsonBodyOf(request));
+  if (typeof listed === "string") return problem(422, listed);
+  const credentials = await credentialsOf(request, env);
+  const settings = credentials && (await workspace(env).changePreviewSites(credentials, listed.sites));
+  if (settings === null) return problem(401, NOT_SIGNED_IN);
+  return settings === "forbidden" ? problem(403, OUTSIDE_FORBIDDEN) : Response.json(settings satisfies PreviewSites, { headers: PRIVATE });
 }
