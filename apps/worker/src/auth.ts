@@ -3,6 +3,7 @@ import { toBase64url } from "./encoding";
 import { guestSignIn, type Env } from "./env";
 import { hmacKey } from "./hmac";
 import { urlOf } from "./request-url";
+import { clientIpOf } from "./runtime";
 import { workspace, type Credentials } from "./workspace";
 import type { Client } from "./workspace-store";
 
@@ -65,15 +66,15 @@ export async function tokenDigest(token: string, secret: string): Promise<string
 }
 
 /** The browser and IP a session records. */
-export const clientOf = (request: Request): Client => ({
-  ip: request.headers.get("CF-Connecting-IP"),
+export const clientOf = (request: Request, env?: Pick<Env, "CLIENT_IP_HEADER">): Client => ({
+  ip: clientIpOf(request, env),
   userAgent: request.headers.get("User-Agent"),
 });
 
 /** What a request whose cookie carries `token` brings to say who it's from. */
 export const credentialsFor = async (token: string, request: Request, env: Env): Promise<Credentials> => ({
   tokenDigest: await tokenDigest(token, env.SESSION_SECRET),
-  client: clientOf(request),
+  client: clientOf(request, env),
   guests: guestSignIn(env),
 });
 
@@ -115,6 +116,18 @@ export function isCrossSite(request: Request): boolean {
   const site = request.headers.get("Sec-Fetch-Site");
   // Browsers only send the header to secure origins, so plain HTTP relies on SameSite=Lax instead.
   return !(site === "same-origin" || (site === null && url.protocol === "http:"));
+}
+
+/**
+ * Whether a read comes from another site's page, by the same headers: another `Origin`, or a
+ * `Sec-Fetch-Site` other than `same-origin`, or `none` for an address typed in or bookmarked. One with
+ * neither header isn't a page's, as browsers send `Sec-Fetch-Site` to secure origins.
+ */
+export function isReadFromAnotherSite(request: Request): boolean {
+  const origin = request.headers.get("Origin");
+  if (origin !== null && origin !== urlOf(request).origin) return true;
+  const site = request.headers.get("Sec-Fetch-Site");
+  return site !== null && site !== "same-origin" && site !== "none";
 }
 
 /** Whether a WebSocket upgrade comes from the app's own pages, as Action Cable insists. */
