@@ -1,10 +1,27 @@
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState } from "react";
-import { CloseCode, parseServerFrame, type Account, type DirectoryUser, type HuddleSounds, type Me, type Reminder, type RoomId, type User, type UserId, type WorkspaceClientFrame, type WorkspaceServerFrame } from "@ember/protocol";
+import {
+  CloseCode,
+  parseServerFrame,
+  type Account,
+  type DirectoryUser,
+  type HangSounds,
+  type Me, type Reminder,
+  type RoomId,
+  type SectionId,
+  type ThemeName,
+  type User,
+  type UserId,
+  type WorkspaceClientFrame,
+  type WorkspaceServerFrame,
+} from "@ember/protocol";
 import { fetchMe, fetchSidebar, isSignedOut, workspaceSocketUrl, type SidebarCopy } from "@/lib/api";
-import type { InvitationsChange } from "@/lib/huddle-invitations";
+import { desktopApp } from "@/lib/desktop-app";
+import type { InvitationsChange } from "@/lib/hang-invitations";
 import { activeStore, watchUse } from "@/lib/presence";
 import { reconnectingSocket } from "@/lib/reconnecting-socket";
 import { NO_ROOM_LIST, roomListReducer, type RoomAnswer } from "@/lib/room-list";
+import { withTheme } from "@/lib/theme";
+import { threadFollowBus } from "./use-thread-follows";
 
 /**
  * How long a tab is hidden before showing it loads the sidebar again, as Campfire's
@@ -22,8 +39,9 @@ const DEPLOY_SPREAD_MS = [2_000, 10_000] as const;
 
 /**
  * How long, at most, a tab waits to load its sidebar again once an administrator has put the rooms in
- * order for everyone, each tab waiting a while at random, so that every tab in the workspace doesn't ask
- * the Workspace at once.
+ * order for everyone, or changed the sections, or once a room of its is put in a section it hasn't
+ * heard of, each tab waiting a while at random, so that every tab in the workspace doesn't ask the
+ * Workspace at once.
  */
 export const RELOAD_SPREAD_MS = 5_000;
 
@@ -63,8 +81,8 @@ interface Directory {
 
 const NO_DIRECTORY: Directory = { people: new Map(), reload: async () => {}, update: () => {}, remove: () => {} };
 
-/** Whether `you` and `me` are the same person, as they are now. */
-const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && you.administrator === me.administrator;
+/** Whether `you` and `me` are the same person, as they are now, seeing the same theme. */
+const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && you.administrator === me.administrator && you.theme === me.theme;
 
 /**
  * Someone's sidebar, which loads again each time the tab's workspace socket connects, the first time
@@ -72,12 +90,13 @@ const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && 
  * it wasn't connected reached it. Meanwhile the socket brings rooms as they're made, changed and
  * deleted, and as this person is put in them and taken out, marks rooms unread and read, moves DMs as
  * messages come in them, and brings the stars saved in any of their tabs, whom they've blocked in any of
- * them, the welcome card dismissed in any of them, which of a huddle's sounds they hear, as a switch in
+ * them, the welcome card dismissed in any of them, which of a hang's sounds they hear, as a switch in
  * any of them leaves them, and for an administrator, how many reports are open. It loads again when the
  * tab is shown after more than a minute hidden too, as
  * `refresh-room:visible` reloads it (Campfire's users/sidebar_helper.rb), which Campfire does on a
  * room's page and this does on every page, and, its rooms only, a while after the socket says the shared
- * order has changed. Once it says this person has been given another role, it loads again with the
+ * order or the sections have changed, or puts a room in a section the list hasn't yet, which it adds
+ * after the others meanwhile. Once it says this person has been given another role, it loads again with the
  * people directory, which lists administrators more. It loads again at once after a list that may have
  * a room in the wrong place, one this person was taken out of and put back in while the list was on its
  * way. `refresh` asks for it again, settling once a list asked for since has come, or failing as that
@@ -85,24 +104,21 @@ const isSame = (you: Me, me: Me) => you.id === me.id && you.name === me.name && 
  *
  * Once the socket is let in, it says whether this tab is in use, and again whenever that changes
  * (`watchUse`), and keeps who's `active` in the workspace as it hears (`activeStore`). `reportsHeard`
- * counts the times the count of open reports has come, with a list or from the socket.
+ * counts the times the count of open reports has come, with a list or from the socket, and `listsHeard`
+ * the times a list has come, though it's the same as before.
  *
  * `onSessionChanged` hears when who the browser's session signs in changes: null once it has expired,
  * whoever another tab signed in as, or `me` as they are now, once they've been made an administrator,
- * say. The people `directory` loads again each time the sidebar does by itself, and hears whoever the
- * socket says has changed. `onAccountChanged` hears the workspace as the socket says it is, each time
- * it connects and whenever an administrator changes it. `onGone` hears of each room the socket says is
- * gone as it leaves the list. `reloadReminders` runs each time the socket connects too, so a reminder
- * that came due while it was away is caught up.
+ * say, or have chosen a theme in another tab. The people `directory` loads again each time the sidebar does by itself, and hears whoever the
  * socket says has changed, or says this person is no longer told of, as an AI agent kept to
  * administrators' direct messages is. `onAccountChanged` hears the workspace as the socket says it is,
  * each time it connects and whenever an administrator changes it. `onGone` hears of each room the
- * socket says is gone as it leaves the list. `onInvitation` hears of each invitation into a huddle the
+ * socket says is gone as it leaves the list. `onInvitation` hears of each invitation into a hang the
  * socket brings this person, and of each that's over: one they've answered, in this tab or another,
  * and one into a room the socket says is gone.
  *
- * `huddleChanges` counts each time it loads everything again, and each time the socket says that the
- * huddles that are over have changed, which the Huddles page loads its list again by.
+ * `hangChanges` counts each time it loads everything again, and each time the socket says that the
+ * hangs that are over have changed, which the Hangs page loads its list again by.
  */
 export function useSidebar(
   me: Me,
@@ -110,25 +126,36 @@ export function useSidebar(
   directory: Directory = NO_DIRECTORY,
   onAccountChanged: (account: Account) => void = () => {},
   onGone: (roomId: RoomId) => void = () => {},
+  onInvitation: (change: InvitationsChange) => void = () => {},
   onReminderDue: (reminder: Reminder) => void = () => {},
   onReminderGone: (id: string) => void = () => {},
   reloadReminders: () => void = () => {},
-  onInvitation: (change: InvitationsChange) => void = () => {},
 ) {
   const [{ list, askAgain }, change] = useReducer(roomListReducer, NO_ROOM_LIST);
   const [active] = useState(activeStore);
+  const [threadFollows] = useState(threadFollowBus);
   // How many times the count of open reports has come, with a list or from the socket, which the Reports
   // list loads again on: reports can be made and handled with the count left as it was, as they may have
   // been while the socket wasn't connected.
   const [reportsHeard, setReportsHeard] = useState(0);
+  // How many times the sidebar has refreshed or the socket has said followed threads changed, which the
+  // Threads page reloads on: a reply in an already-unread thread or during a disconnect can leave counts unchanged.
+  const [threadsHeard, setThreadsHeard] = useState(0);
+  // How many lists the server has sent, which notifications of the rooms read are closed again by: a push
+  // can be shown after its room was read, as when a phone was put away.
+  const [listsHeard, setListsHeard] = useState(0);
   // Whether a list the server sent has come, rather than only the empty one a failed first load leaves.
   const [answered, setAnswered] = useState(false);
   // How many of the workspace socket's frames have said what became of a room or of this person's level
   // in it, and the number of the last to speak of each room.
   const roomFrames = useRef({ count: 0, lastOf: new Map<RoomId, number>() });
-  // How many of them have said which of a huddle's sounds this person hears.
+  // How many of them have said which of a hang's sounds this person hears.
   const soundFrames = useRef(0);
-  const [huddleChanges, huddlesChanged] = useReducer((heard: number) => heard + 1, 0);
+  // How many of them have said what became of this person.
+  const youFrames = useRef(0);
+  // How many of them have said which theme this person chose.
+  const themeFrames = useRef(0);
+  const [hangChanges, hangsChanged] = useReducer((heard: number) => heard + 1, 0);
   const [refresh] = useState(() => {
     // The last list the server sent, which it says is still current rather than send again.
     let copy: SidebarCopy | null = null;
@@ -138,6 +165,8 @@ export function useSidebar(
         copy = await fetchSidebar(copy);
         change({ type: "loaded", list: copy.sidebar });
         setReportsHeard((heard) => heard + 1);
+        setThreadsHeard((heard) => heard + 1);
+        setListsHeard((heard) => heard + 1);
         setAnswered(true);
       } catch (error) {
         change({ type: "unanswered" });
@@ -170,9 +199,11 @@ export function useSidebar(
   });
   const changed = useEffectEvent((user: DirectoryUser) => {
     directory.update(user);
-    if (user.id === me.id) signsIn({ id: user.id, name: user.name, administrator: user.role === "administrator" });
+    if (user.id === me.id) signsIn({ ...heard.current, id: user.id, name: user.name, administrator: user.role === "administrator" });
   });
   const hidden = useEffectEvent((userId: UserId) => directory.remove(userId));
+  // Whether the list has a section, or has yet to come, and so will.
+  const knowsSection = useEffectEvent((sectionId: SectionId) => !list || (list.sections ?? []).some((section) => section.id === sectionId));
 
   useEffect(() => {
     let closed = false;
@@ -186,7 +217,7 @@ export function useSidebar(
       waiting = undefined;
       reloadPeople();
       reloadRooms();
-      huddlesChanged();
+      hangsChanged();
     };
     const reloadRoomsSoon = () => {
       waiting ??= setTimeout(() => {
@@ -195,19 +226,19 @@ export function useSidebar(
       }, Math.random() * RELOAD_SPREAD_MS);
     };
 
-    // What this connection has said changed, the person signed in or the workspace, which can come
-    // before its welcome. The welcome may have read it before that change, so it doesn't undo it. Each
-    // try starts afresh, after a close or a socket that stopped answering alike.
-    let toldOf = { you: false, account: false };
+    // What this connection has said changed, the person signed in, the theme they chose or the
+    // workspace, which can come before its welcome. The welcome may have read it before that change, so
+    // it doesn't undo it. Each try starts afresh, after a close or a socket that stopped answering alike.
+    let toldOf = { you: false, theme: false, account: false };
     // Whether this connection is yet to say who's active, which its first `presence` frame says in full.
     let unheard = true;
     const onConnecting = () => {
-      toldOf = { you: false, account: false };
+      toldOf = { you: false, theme: false, account: false };
       unheard = true;
     };
 
     // Tells the Workspace whether the tab is shown, unless its socket's address or an earlier frame said
-    // so already, since an invitation into a huddle is pushed to whoever has Ember in view nowhere. It's
+    // so already, since an invitation into a hang is pushed to whoever has Ember in view nowhere. It's
     // told as that changes, where a room hears once the change has lasted: a phone can stop a tab soon
     // after hiding it. Until the Workspace lets the socket in, the welcome tells it.
     const shown = () => document.visibilityState === "visible";
@@ -230,38 +261,46 @@ export function useSidebar(
           workspace.connected();
           workspace.send({ type: "presence.active", active: use.inUse() });
           tellVisibility();
-          if (!toldOf.you) signsIn(frame.you);
+          // The theme it says may be newer than the answer to a choice made before it, as with another
+          // chosen in another tab while the socket was down, so that answer is passed over, as after a
+          // theme.changed.
+          if (!toldOf.theme) themeFrames.current++;
+          if (!toldOf.you) signsIn(toldOf.theme ? withTheme(frame.you, heard.current.theme ?? null) : frame.you);
+          else if (!toldOf.theme) signsIn(withTheme(heard.current, frame.you.theme ?? null));
           if (!toldOf.account) accountChanged(frame.account);
           reloadReminders();
           return reload();
         case "room.saved":
           heardOf(frame.room.id);
-          return change({ type: "saved", room: frame.room });
+          // Where a section the list hasn't goes among the others, only the server's list says.
+          if (frame.section && !knowsSection(frame.section.id)) reloadRoomsSoon();
+          return change({ type: "saved", room: frame.room, ...(frame.section !== undefined && { section: frame.section }) });
         case "room.gone":
           heardOf(frame.roomId);
           gone(frame.roomId);
-          // An invitation into its huddle goes with it, though this tab's rooms never had the room.
+          // An invitation into its hang goes with it, though this tab's rooms never had the room.
           invitation({ type: "over", roomId: frame.roomId });
           return change({ type: "gone", roomId: frame.roomId });
         case "room.unread":
-          return change({ type: "marked", roomId: frame.roomId, at: frame.at, count: frame.count });
+          return change({ type: "marked", roomId: frame.roomId, at: frame.at, count: frame.count, mentions: frame.mentions });
         case "room.read":
           return change({ type: "marked", roomId: frame.roomId, at: null });
         case "room.active":
           return change({ type: "active", roomId: frame.roomId, at: frame.at });
         case "room.huddle":
-          return change({ type: "huddle", roomId: frame.roomId, huddle: frame.huddle });
+          return change({ type: "hang", roomId: frame.roomId, hang: frame.huddle });
         case "huddle.invited":
           return invitation({ type: "invited", roomId: frame.roomId, by: frame.by, at: Date.now() });
         case "huddle.answered":
           return invitation({ type: "over", roomId: frame.roomId });
         case "huddle.sounds":
           soundFrames.current++;
-          return change({ type: "huddle sounds", sounds: frame.sounds });
+          return change({ type: "hang sounds", sounds: frame.sounds });
         case "huddles.changed":
-          return huddlesChanged();
+          return hangsChanged();
         case "user.updated":
           if (!isSomeoneElse(frame.user)) {
+            youFrames.current++;
             toldOf.you = true;
             // Only administrators are given the welcome card with their rooms, and told of the AI agents
             // only their direct messages reach, so a new role loads the rooms and the people again.
@@ -270,6 +309,10 @@ export function useSidebar(
           return changed(frame.user);
         case "user.gone":
           return hidden(frame.userId);
+        case "theme.changed":
+          themeFrames.current++;
+          toldOf.theme = true;
+          return signsIn(withTheme(heard.current, frame.theme));
         case "room.involvement":
           heardOf(frame.roomId);
           return change({ type: "involved", roomId: frame.roomId, involvement: frame.involvement });
@@ -280,6 +323,14 @@ export function useSidebar(
         case "reports.changed":
           setReportsHeard((heard) => heard + 1);
           return change({ type: "reports", open: frame.open });
+        case "threads.changed":
+          setThreadsHeard((heard) => heard + 1);
+          if (frame.unread !== undefined || frame.mentions !== undefined || frame.badgeUnread !== undefined) {
+            change({ type: "threads", unread: frame.unread, mentions: frame.mentions, badgeUnread: frame.badgeUnread });
+          }
+          return;
+        case "thread.follow":
+          return threadFollows.hear({ roomId: frame.roomId, threadId: frame.threadId, following: frame.following });
         case "invitation.dismissed":
           return change({ type: "invitation dismissed" });
         case "rooms.reordered":
@@ -287,15 +338,17 @@ export function useSidebar(
         case "account.updated":
           toldOf.account = true;
           return accountChanged(frame.account);
-        case "reminder.due":
-          return onReminderDue(frame.reminder);
-        case "reminder.dismissed":
-          return onReminderGone(frame.id);
         case "presence": {
           const first = unheard;
           unheard = false;
           return active.hear(frame, first);
         }
+        case "notification":
+          return desktopApp()?.notify({ id: frame.id, title: frame.title, body: frame.body, path: frame.path });
+        case "reminder.due":
+          return onReminderDue(frame.reminder);
+        case "reminder.dismissed":
+          return onReminderGone(frame.id);
       }
     };
 
@@ -327,8 +380,10 @@ export function useSidebar(
     };
 
     reload();
+    // In the desktop app, which shows notifications itself, the socket brings them.
+    const notifications = desktopApp() !== null;
     const workspace = reconnectingSocket<WorkspaceClientFrame>({
-      url: () => workspaceSocketUrl({ visible: (told = shown()) }),
+      url: () => workspaceSocketUrl(notifications ? { visible: (told = shown()), notifications } : { visible: (told = shown()) }),
       onMessage,
       onConnecting,
       onClose,
@@ -363,17 +418,46 @@ export function useSidebar(
   }, []);
 
   /**
-   * Called as a switch saves which of a huddle's sounds this person hears: what keeps the sounds the
+   * Called as a switch saves which of a hang's sounds this person hears: what keeps the sounds the
    * server answers, unless the workspace socket has said which they hear since, which the answer could
    * undo, as with a sound turned on or off in another tab just after. The socket brings this change too,
    * in its turn.
    */
-  const askForHuddleSounds = useCallback(() => {
+  const askForHangSounds = useCallback(() => {
     const asked = soundFrames.current;
-    return (sounds: HuddleSounds) => {
-      if (soundFrames.current === asked) change({ type: "huddle sounds", sounds });
+    return (sounds: HangSounds) => {
+      if (soundFrames.current === asked) change({ type: "hang sounds", sounds });
     };
   }, []);
 
-  return { list, answered, change, refresh, askForRoom, askForHuddleSounds, active, huddleChanges, reportsHeard };
+  /**
+   * Called as this person pauses their notifications, or resumes them: what lists them in the people
+   * directory as the server answers, unless the workspace socket has said what became of them since,
+   * which the answer could undo, as with a pause ended in another tab just after. The socket brings this
+   * change too, in its turn.
+   */
+  const update = directory.update;
+  const askForYou = useCallback(() => {
+    const asked = youFrames.current;
+    return (you: DirectoryUser) => {
+      if (youFrames.current === asked) update(you);
+    };
+  }, [update]);
+
+  /**
+   * Called as this person chooses a theme on their profile: what has the page show the theme the server
+   * answers, unless the workspace socket has said which they chose since, which the answer could undo,
+   * as with another chosen in another tab just after. The socket brings this change too, in its turn.
+   */
+  const askForTheme = useCallback(() => {
+    const asked = themeFrames.current;
+    return (theme: ThemeName | null) => {
+      const you = withTheme(heard.current, theme);
+      if (themeFrames.current !== asked || isSame(you, heard.current)) return;
+      heard.current = you;
+      onSessionChanged(you);
+    };
+  }, [onSessionChanged]);
+
+  return { list, answered, change, refresh, askForRoom, askForHangSounds, askForYou, askForTheme, active, hangChanges, reportsHeard, threadsHeard, threadFollows, listsHeard };
 }

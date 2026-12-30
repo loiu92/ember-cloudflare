@@ -2,7 +2,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { withNavigationIcons, type Account, type AccountChanges, type CustomStyles } from "@ember/protocol";
+import { withNavigationIcons, type Account, type AccountChanges, type CustomStyles, type Me, type UserId } from "@ember/protocol";
 import { FlashProvider } from "@/components/flash";
 import { Sheet } from "@/components/ui/sheet";
 import { AccountContext } from "@/hooks/use-account";
@@ -10,7 +10,8 @@ import { CustomStylesPage } from "./custom-styles-page";
 import { CHANGES_SAVED } from "./settings-page";
 
 const CSS = ".mb-app { --mb-ink: rebeccapurple; }";
-const styled: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: CSS, restrictRoomCreation: false, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true };
+const ada: Me = { id: "u1" as UserId, name: "Ada Lovelace", administrator: true };
+const styled: Account = { name: "Analytical Engines", tagline: "", hideTranslationButtons: true, customStyles: CSS, restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: true, openSignUp: false, memberfulJoin: false, memberfulSignIn: false, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" };
 
 /** The icon pickers' catalog: a few icons, with Coffee suggested for a break room. */
 const CATALOG = {
@@ -75,7 +76,7 @@ function Page({ account: loaded, answered, onFailed }: { account: Account; answe
     <AccountContext value={account}>
       <FlashProvider workspace>
         <Sheet>
-          <CustomStylesPage askForAccount={askForAccount} onFailed={onFailed} />
+          <CustomStylesPage me={ada} askForAccount={askForAccount} onFailed={onFailed} />
         </Sheet>
       </FlashProvider>
     </AccountContext>
@@ -228,7 +229,7 @@ describe("Navigation icons", () => {
     return pickers();
   };
 
-  it("lists a picker for each of the rail's buttons and appearance modes, under Navigation icons, above Custom CSS", async () => {
+  it("lists a picker for each of the rail's buttons, Pause notifications among them, and appearance modes, under Navigation icons, above Custom CSS", async () => {
     const account: Account = { ...styled, navigationIcons: { home: "coffee", dark: "iconoir:regular:home" } };
     serve({ account });
     showPage(account);
@@ -242,6 +243,7 @@ describe("Navigation icons", () => {
       "Choose Activity icon",
       "Choose Search icon",
       "Choose Admin icon",
+      "Choose Pause notifications icon",
       "Choose Light mode icon",
       "Choose Dark mode icon",
       "Choose System appearance icon",

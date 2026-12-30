@@ -29,9 +29,11 @@ test("the search box and its results fit the phone, with recent searches, chips 
   for (const query of [uniqueWord("difference engine"), uniqueWord("bernoulli"), uniqueWord("jacquard loom")]) {
     await field.fill(query);
     await field.press("Enter");
-    await expect(page.getByRole("heading", { name: "No messages found" })).toBeVisible();
     // The results page's search opens the box with it, to change it.
-    await header.getByRole("button", { name: /^Change search: / }).tap();
+    const change = header.getByRole("button", { name: `Change search: in:${room.name} ${query}` });
+    await expect(change).toBeVisible();
+    await expect(page.getByRole("heading", { name: "No messages found" })).toBeVisible();
+    await change.tap();
   }
   const found = page.getByRole("region", { name: "Search results" }).getByRole("listitem");
   await expect(async () => {
@@ -53,7 +55,7 @@ test("the search box and its results fit the phone, with recent searches, chips 
   await screenIsFine();
 });
 
-test("the results page's top bar keeps the words searched for whole, cutting the filters short or off first", async ({ page, room, session, screenIsFine }) => {
+test("the results page's header keeps the words searched for whole, cutting the filters short or off first", async ({ page, room, session, screenIsFine }) => {
   const search = page.getByRole("navigation", { name: "Page" }).getByRole("button", { name: /^Change search: / });
   /** Whether `words` show whole, inside their line, which the filters can't push them out of. */
   const fit = (words: string) =>

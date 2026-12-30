@@ -1,7 +1,7 @@
-import { messagePath, threadPath, type RoomId, type RoomKind } from "@ember/protocol";
+import { messagePath, threadPath, type PushData, type RoomId, type RoomKind } from "@ember/protocol";
 import { REPORTS_PATH, type ReportReason, type ReportSubject } from "@ember/protocol/reports";
 
-// What a push says, of a new message or of an invitation into a huddle, for the service worker to show as it is.
+// What a push says, of a new message or of an invitation into a hang, for the service worker to show as it is.
 
 /**
  * How long a push's title and text may be, counted as the bytes they take in its JSON: a push service
@@ -17,7 +17,7 @@ export interface PushPayload {
   path: string;
 }
 
-/** What a push says of the room its message is in, or its huddle. */
+/** What a push says of the room its message is in, or its hang. */
 export interface PushedRoom {
   kind: RoomKind;
   /** Null for a DM. */
@@ -59,31 +59,18 @@ export function messagePayload(roomId: RoomId, room: PushedRoom, senderName: str
 }
 
 /**
- * A reminder that has come due: titled "Reminder", reading the message's plain text as the reminder
- * keeps it, or "<who> wrote" for a message that had no text, and opening the message — a reply's in
- * its thread. A message that had a file keeps the file's name, which its plain text is.
- */
-export function reminderPayload({ roomId, messageId, parentId, creatorName, excerpt }: PushedReminder): PushPayload {
-  return {
-    title: "Reminder",
-    body: excerpt === "" ? `${creatorName} wrote` : excerpt,
-    path: parentId ? threadPath(roomId, parentId, messageId) : messagePath(roomId, messageId),
-  };
-}
-
-/**
  * How long a push service keeps an invitation's push for a browser that's away, in seconds: a minute,
- * where it keeps a message's for weeks, since one that comes much later asks into a huddle that may be over.
+ * where it keeps a message's for weeks, since one that comes much later asks into a hang that may be over.
  */
 export const INVITATION_TTL_SECONDS = 60;
 
 /**
- * The push of an invitation into a room's huddle, which reads as the invitation does where Ember is
- * open: titled with whoever invites, "Invites you to a huddle", and in which room for any but a DM,
- * whose huddle is with them. Opening it opens the room, where the huddle is to join.
+ * The push of an invitation into a room's hang, which reads as the invitation does where Ember is
+ * open: titled with whoever invites, "Invites you to a hang", and in which room for any but a DM,
+ * whose hang is with them. Opening it opens the room, where the hang is to join.
  */
 export function invitationPayload(roomId: RoomId, room: PushedRoom, inviterName: string): PushPayload {
-  const body = room.kind === "direct" ? "Invites you to a huddle" : `Invites you to a huddle in ${room.name ?? ""}`;
+  const body = room.kind === "direct" ? "Invites you to a hang" : `Invites you to a hang in ${room.name ?? ""}`;
   return { title: truncated(inviterName, MAX_TITLE_BYTES), body: truncated(body, MAX_BODY_BYTES), path: `/rooms/${roomId}` };
 }
 
@@ -103,12 +90,25 @@ export function reportPayload(reporterName: string, subjectName: string, subject
 }
 
 /**
+ * A reminder that has come due: titled "Reminder", reading the message's plain text as the reminder
+ * keeps it, or "<who> wrote" for a message that had no text, and opening the message — a reply's in
+ * its thread. A message that had a file keeps the file's name, which its plain text is.
+ */
+export function reminderPayload({ roomId, messageId, parentId, creatorName, excerpt }: PushedReminder): PushPayload {
+  return {
+    title: "Reminder",
+    body: excerpt === "" ? `${creatorName} wrote` : excerpt,
+    path: parentId ? threadPath(roomId, parentId, messageId) : messagePath(roomId, messageId),
+  };
+}
+
+/**
  * The push as the service worker reads it, with the count `badge` sets the app's badge to, in the order
  * and escaping Campfire's `encoded_message` writes it, which `JSON.stringify`'s match. Its icon is the
- * workspace's logo.
+ * workspace's logo. An invitation into a hang says so after them, as no push of Campfire's does.
  */
-export const encodedPush = ({ title, body, path }: PushPayload, badge: number): string =>
-  JSON.stringify({ title, options: { body, icon: "/account/logo", data: { path, badge } } });
+export const encodedPush = ({ title, body, path }: PushPayload, badge: number, invitation = false): string =>
+  JSON.stringify({ title, options: { body, icon: "/account/logo", data: { path, badge, ...(invitation && { hang: true }) } satisfies PushData } });
 
 const ELLIPSIS = "…";
 

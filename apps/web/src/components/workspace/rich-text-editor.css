@@ -45,9 +45,12 @@ lexxy-editor {
 }
 
 /* The mentions menu needs a solid surface — the editor's transparent canvas
-   would let messages show through it */
+   would let messages show through it — and Ember's typeface, where Lexxy's
+   is the system's */
 .lexxy-prompt-menu {
   --lexxy-color-canvas: var(--background);
+
+  font-family: inherit;
 
   border: 1px solid var(--border);
   /* As wide as a name and @username side by side, up to 44ch where Lexxy's stops at 20ch, while the editor has room. */
@@ -68,11 +71,47 @@ lexxy-editor {
   }
 }
 
+/*
+ * The commands / lists, after Slack's list of them: each one's /name in semibold and what follows the name
+ * in the muted ink, with what it does under them, in a list as wide as the text, up to 34rem, which / opens
+ * at the start of.
+ */
+.lexxy-prompt-menu:has(.command) {
+  inline-size: min(34rem, calc(100% - var(--lexxy-prompt-offset-x)));
+  max-block-size: min(22rem, 50dvh);
+  max-inline-size: none;
+}
+
+.command {
+  display: grid;
+  line-height: 1.35;
+  min-inline-size: 0;
+  padding-block: 2px;
+}
+
+.command__title {
+  overflow-wrap: anywhere;
+
+  strong {
+    font-weight: 600;
+  }
+}
+
+.command__usage,
+.command__description {
+  color: var(--muted-foreground);
+}
+
+.command__description {
+  font-size: 0.9em;
+}
+
 /* Same for the code block language picker: with a transparent canvas the
    native dropdown renders white-on-white in dark mode */
 lexxy-editor lexxy-code-language-picker select {
   background-color: var(--background);
   color: var(--foreground);
+  font-family: inherit;
 
   option {
     background-color: var(--background);
@@ -129,8 +168,8 @@ action-text-attachment[content-type~="application/vnd.campfire.mention"] {
 }
 
 /*
- * Campfire's actiontext.css, for a link preview in the editor: a card as wide as it needs to be, up to the
- * editor's width, without the background of a selected attachment, which would show at its rounded
+ * Campfire's actiontext.css, for a link preview in the editor: as wide as its card, up to the editor's
+ * width, without the background of a selected attachment, which would show at its rounded
  * corners, and with a round red remove button centered on its top edge while it's selected.
  */
 action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed"] {
@@ -218,6 +257,82 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
   white-space: nowrap;
 }
 
+/* A special mention, @here, @channel or @everyone, which has no avatar: only its name, in semibold. */
+.mention.mention--special {
+  padding-inline-start: 0 !important;
+}
+
+/*
+ * Iconoir's at sign where the prompt lists a person's avatar, for @here, @channel and @everyone, as the
+ * @mentions bell shows it: painted in the text color through Iconoir's file, which is kept in forced
+ * colors.
+ */
+.autocompletable__at {
+  --iconoir: url("../icons/iconoir/at-sign.svg");
+
+  aspect-ratio: 1;
+  background-color: currentColor;
+  flex-shrink: 0;
+  forced-color-adjust: none;
+  inline-size: var(--avatar-size);
+  mask: var(--iconoir) center / contain no-repeat;
+}
+
+/* What a special mention does, after its name, as Slack's prompt says it, on one line, cut short as it must. */
+.autocompletable__description {
+  color: var(--message-muted);
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/*
+ * A room where the # prompt lists a person's avatar: its icon, painted in the text color as the sidebar
+ * paints it, through the icon's file, which is kept in forced colors, or else a #.
+ */
+.autocompletable__room {
+  flex-shrink: 0;
+  inline-size: var(--avatar-size);
+  text-align: center;
+}
+
+.autocompletable__room--icon {
+  aspect-ratio: 1;
+  background-color: currentColor;
+  forced-color-adjust: none;
+  mask: var(--room-icon) center / contain no-repeat;
+}
+
+/*
+ * A room mention in the editor, as the message will show it to whoever's writing: the room's name after
+ * a #, in semibold, in the color of a link. A room they're not in, as one in a message they edit can be,
+ * is Iconoir's lock, then "private room", in the muted color, as the project's owner picked.
+ */
+.room-mention {
+  color: var(--link);
+  font-weight: 600;
+}
+
+.room-mention.room-mention--private {
+  color: var(--message-muted);
+  white-space: nowrap;
+
+  &::before {
+    --iconoir: url("../icons/iconoir/lock.svg");
+
+    background-color: currentColor;
+    block-size: 1em;
+    content: "";
+    display: inline-block;
+    forced-color-adjust: none;
+    inline-size: 1em;
+    margin-inline-end: 0.25em;
+    mask: var(--iconoir) center / contain no-repeat;
+    vertical-align: -0.125em;
+  }
+}
+
 :is(.mention, .autocomplete__item) .avatar {
   aspect-ratio: 1;
   background-color: var(--background);
@@ -228,6 +343,11 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
   margin: 0;
   max-inline-size: 100%;
   object-fit: cover;
+}
+
+.dark :is(.mention, .autocomplete__item) .avatar--invert-dark {
+  background-color: transparent;
+  filter: invert(1);
 }
 
 .lexxy-content {
@@ -302,92 +422,106 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
 }
 
 /*
- * Campfire's embeds.css, for a link preview in the editor, as LinkPreview (message-body.tsx) draws one in a
- * message: a card of the page's title, linked, and its description, cut at six lines, then its image, 16:9
- * under them, or beside them at 100ch wide and up. An X avatar is small and round, beside them at any width.
- * The card's `gap` class is Campfire's utility, spelled out here.
+ * A link preview in the editor, as LinkPreview (message-body.tsx) draws one in a message, Slack's way: a card
+ * 716px wide where there's room and 108px tall, of the page's title in bold on one line and its description
+ * on two, with its image at the end, cropped to a square as tall as the card. Without a description it's
+ * 82px tall. Under 475px wide, as in a reply beside the room, the title takes two lines and the description
+ * none. The site's icon and name under the text are the message's alone, as the editor's markup for a
+ * preview, which is what's stored, doesn't hold them. An X avatar shows as any image does.
  */
 .lexxy-content {
   .og-embed {
     background: var(--background);
+    block-size: 108px;
     border: 1px solid var(--border);
-    border-radius: 0.5em;
-    column-gap: 1ch;
+    border-radius: 12px;
+    container-type: inline-size;
     display: flex;
-    flex-direction: column;
-    margin-block: 1rem 0.5rem;
+    inline-size: 716px;
+    margin-block: 4px 6px;
+    max-inline-size: 100%;
     overflow: clip;
-    padding: 1rem 1.5ch;
-    row-gap: 1rem;
 
-    @media (min-width: 100ch) {
-      align-items: start;
-      flex-direction: row;
-    }
-
-    &.og-embed--twitter-avatar {
-      flex-direction: row;
+    &:has(.og-embed__description:empty) {
+      block-size: 82px;
     }
   }
 
   .og-embed__content {
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 6;
-    display: -webkit-box;
-    overflow: hidden;
-    text-overflow: clip;
+    display: flex;
+    flex-direction: column;
+    flex-grow: 1;
+    justify-content: center;
+    min-inline-size: 0;
+    padding: 12px;
     white-space: normal;
-  }
 
-  .og-embed__description {
-    color: var(--foreground);
+    &:has(+ .og-embed__image) {
+      border-inline-end: 1px solid var(--border);
+    }
   }
 
   .og-embed__title {
-    font-weight: 600;
+    color: var(--message-ink);
+    font-size: 15px;
+    font-weight: 700;
+    line-height: 1.25;
+    margin-block-end: 4px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 
     a {
-      text-decoration: underline;
+      color: inherit;
+      text-decoration: none;
+    }
+
+    @container (width < 475px) {
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      display: -webkit-box;
+      white-space: normal;
+    }
+  }
+
+  .og-embed__description {
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    color: color-mix(in oklab, var(--message-ink) 80%, transparent);
+    display: -webkit-box;
+    font-size: 13px;
+    line-height: 1.25;
+    overflow: hidden;
+
+    @container (width < 475px) {
+      display: none;
     }
   }
 
   .og-embed__image {
-    aspect-ratio: 16 / 9;
-    display: flex;
+    block-size: 106px;
     flex-shrink: 0;
-    max-inline-size: 100%;
-    overflow: clip;
+    inline-size: 106px;
 
-    @media (min-width: 100ch) {
-      inline-size: 15dvw;
+    .og-embed:has(.og-embed__description:empty) & {
+      block-size: 80px;
+      inline-size: 80px;
     }
 
     /* Over Lexxy's small round images in attachments, as mentions show avatars */
     > * {
-      block-size: auto;
+      block-size: 100%;
       border-radius: 0;
       inline-size: 100%;
-      object-fit: contain;
-      object-position: top right;
-
-      @media (max-width: 100ch) {
-        object-position: top left;
-      }
-    }
-
-    .og-embed--twitter-avatar & {
-      aspect-ratio: 1;
-      block-size: 2lh;
-      border-radius: 50%;
-      inline-size: 2lh;
+      object-fit: cover;
     }
   }
 }
 
 /*
- * The composer: 14px text, between 40px and min(32dvh, 300px) tall, then scrolling. At 900px wide and
- * below it's at least 30px, and there and on touch screens its text is 16px, as `touch:` sizes fields,
- * so iOS doesn't zoom in.
+ * The composer: 15px text, as Slack's and a message's are, between 40px and min(32dvh, 300px) tall, then
+ * scrolling. At 900px wide and below it's at least 30px, and there and on touch screens its text is 16px,
+ * as `touch:` sizes fields, so iOS doesn't zoom in.
  *
  * The text takes the card's padding around it and all the room above the buttons, so a tap anywhere
  * there lands in it, 44px tall on phones. The sizes above are the text's, inside that padding. Under the
@@ -400,7 +534,7 @@ action-text-attachment[content-type~="application/vnd.actiontext.opengraph-embed
     display: flex;
     flex: 1;
     flex-direction: column;
-    font-size: 14px;
+    font-size: 15px;
     margin: 0;
     padding: 0;
   }

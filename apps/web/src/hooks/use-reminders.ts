@@ -45,9 +45,11 @@ export function useReminders() {
   // When the newest answer this tab took went out. An older one that lands after it is out of order, and
   // leaves what's shown as it is, since what's newer has spoken since.
   const askedNewest = useRef(0);
+  // Order requests and frames even when both arrive in the same millisecond.
+  const sequence = useRef(0);
 
   const load = useCallback(() => {
-    const askedAt = Date.now();
+    const askedAt = ++sequence.current;
     void fetchReminders().then((loaded) => {
       if (askedAt < askedNewest.current) return;
       askedNewest.current = askedAt;
@@ -80,13 +82,13 @@ export function useReminders() {
   /** The Workspace has told this tab that a reminder has come due, which this tab keeps for its banner. */
   const cameDue = useCallback((reminder: Reminder) => {
     setAnnouncedDue((announced) => new Set(announced).add(reminder.id));
-    frameArrived.current.set(reminder.id, { reminder, at: Date.now() });
+    frameArrived.current.set(reminder.id, { reminder, at: ++sequence.current });
     setReminders((current) => (current === null ? [reminder] : [...current.filter((other) => other.id !== reminder.id), reminder]));
   }, []);
 
   /** Another tab of theirs dismissed a reminder, which leaves this one's corner as well. */
   const cameGone = useCallback((id: string) => {
-    goneAt.current.set(id, Date.now());
+    goneAt.current.set(id, ++sequence.current);
     frameArrived.current.delete(id);
     setAnnouncedDue((announced) => without(announced, id));
     setReminders((current) => current?.filter((reminder) => reminder.id !== id) ?? current);
@@ -98,7 +100,7 @@ export function useReminders() {
    */
   const dismiss = useCallback(async (id: string) => {
     await dismissReminder(id);
-    goneAt.current.set(id, Date.now());
+    goneAt.current.set(id, ++sequence.current);
     frameArrived.current.delete(id);
     setAnnouncedDue((announced) => without(announced, id));
     setReminders((current) => current?.filter((reminder) => reminder.id !== id) ?? current);
