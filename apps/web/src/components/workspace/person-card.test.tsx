@@ -63,7 +63,7 @@ function cards({ me = asAda, people = [ada, grace, recap], authors = [grace], me
   const onHang = vi.fn();
   const heard = activeStore();
   heard.hear({ type: "presence", active, away: [] }, true);
-  const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+  const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), runShortcut: vi.fn(async () => true), click: vi.fn() };
   const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
   render(
     <PeopleContext value={new Map(people.map((person) => [person.id, person]))}>

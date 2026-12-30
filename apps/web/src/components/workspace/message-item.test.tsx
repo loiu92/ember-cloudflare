@@ -14,6 +14,11 @@ import { RoomsContext, type Rooms } from "@/hooks/use-rooms";
 import { timeLabel } from "@/lib/messages";
 import type { PendingMessage, PendingUpload } from "@/lib/room-state";
 import { BLOCKED_MESSAGE, MessageItem, type ThreadPlace } from "./message-item";
+import { ApiError, fetchShortcuts } from "@/lib/api";
+
+vi.mock("@/lib/api", async (importOriginal) => ({ ...(await importOriginal<typeof import("@/lib/api")>()), fetchShortcuts: vi.fn() }));
+
+const fetchShortcutsMock = vi.mocked(fetchShortcuts);
 
 const ada: User = { id: "u1", name: "Ada" };
 const grace: User = { id: "u2", name: "Grace" };
@@ -92,7 +97,7 @@ function show(
     roomName = undefined as string | undefined,
   } = {},
 ) {
-  const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)) };
+  const actions = { boost: vi.fn(() => sent), unboost: vi.fn(() => sent), edit: vi.fn(() => sent), remove: vi.fn(() => sent), click: vi.fn(() => Promise.resolve(sent)), runShortcut: vi.fn(() => Promise.resolve(sent)) };
   const setBlocked = vi.fn((_person: User, _blocked: boolean) => Promise.resolve(true));
   const openReport = vi.fn();
   let setEditing: (editing: boolean) => void = () => {};
@@ -444,7 +449,7 @@ describe("Message rows", () => {
   it("follows the name of every agent the people directory lists with the badge, deleted ones too, and no other bot's", () => {
     const bot = (id: string, name: string, changes: Partial<DirectoryUser> = {}): DirectoryUser => ({ id, name, bio: null, role: "bot", status: "active", avatarUrl: "", ...changes });
     const authors = [bot("u4", "Recap", { agent: true }), bot("u5", "Scout", { agent: true, status: "deactivated" }), bot("u6", "Build Bot")];
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn(), runShortcut: vi.fn(() => Promise.resolve(true)) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     render(
       <PeopleContext value={new Map(authors.map((author) => [author.id, author]))}>
@@ -465,7 +470,7 @@ describe("Message rows", () => {
 
   it("links the author's name to their page, named as the people directory lists them, whose card shows their bio in place of a title", () => {
     const listed = (user: User, name: string, bio: string | null) => [user.id, { ...user, name, bio, role: "member", status: "active", avatarUrl: "" }] as const;
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn(), runShortcut: vi.fn(() => Promise.resolve(true)) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const by = (creator: User) => message({ id: creator.id, clientMessageId: creator.id, creator });
     render(
@@ -1108,7 +1113,7 @@ describe("More actions on a message", () => {
 
   it("names the author as the people directory lists them in Block", async () => {
     withMouse();
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), runShortcut: vi.fn(async () => true), click: vi.fn() };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const king: DirectoryUser = { ...ada, name: "Ada King", bio: null, role: "member", status: "active", avatarUrl: "" };
     render(
@@ -1296,6 +1301,38 @@ describe("More actions on a message", () => {
     expect(optionsOn("Hello")).toHaveAttribute("aria-expanded", "false");
     expect(await screen.findByRole("tooltip")).toHaveTextContent("Message options");
   });
+
+  describe("The workspace's shortcuts", () => {
+    const translate = { id: "srt1", name: "Translate this", description: "Say it in French", bot: { id: "u4", name: "Polyglot" } };
+    const ship = { id: "srt2", name: "Ship it", description: null, bot: { id: "u4", name: "Polyglot" } };
+
+    it("offers them below the built-ins, and runs one on the message as it's picked, closing the actions", async () => {
+      withMouse();
+      fetchShortcutsMock.mockResolvedValue({ shortcuts: [translate, ship] });
+      const { actions, article, user } = show(message());
+      await openMoreActions(user, article);
+      expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Edit message", "Delete message", "Translate this", "Ship it"]);
+
+      await user.click(within(moreActions()).getByRole("button", { name: "Translate this" }));
+      expect(actions.runShortcut).toHaveBeenCalledWith("m1", "srt1");
+      // Picking one closes the menu, as the other items that act at once do, and its bot answers in its own time.
+      expect(screen.queryByRole("group", { name: "More actions" })).not.toBeInTheDocument();
+    });
+
+    it("offers none while none are registered, or before they've come, or when they can't be had", async () => {
+      withMouse();
+      fetchShortcutsMock.mockResolvedValue({ shortcuts: [] });
+      const { article, user } = show(message(), { me: grace });
+      await openMoreActions(user, article);
+      expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Block Ada", "Report message"]);
+
+      cleanup();
+      fetchShortcutsMock.mockRejectedValue(new ApiError(500, "Something went wrong"));
+      const failed = show(message(), { me: grace });
+      await openMoreActions(failed.user, failed.article);
+      expect(items()).toEqual(["Quote", "Copy text", "Copy link", "Block Ada", "Report message"]);
+    });
+  });
 });
 
 describe("Quote a message", () => {
@@ -1312,7 +1349,7 @@ describe("Quote a message", () => {
     const listed = (user: User, name: string) => [user.id, { ...user, name, bio: null, role: "member", status: "active", avatarUrl: "" }] as const;
     const body = `<p>Thanks <action-text-attachment content-type="application/vnd.campfire.mention" sgid="0123456789abcdef"></action-text-attachment>!</p>`;
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn(), runShortcut: vi.fn(() => Promise.resolve(true)) };
     render(
       <PeopleContext value={new Map([listed(ada, "Ada King"), listed({ id: "0123456789abcdef", name: "Grace" }, "Grace Hopper")])}>
         <MessageItem message={message({ body, plainText: "Thanks @Grace!" })} me={{ ...grace, administrator: false }} threaded={false} editing={false} actions={actions} editors={editors} />
@@ -1836,7 +1873,7 @@ describe("How mentions look", () => {
 
   /** A message open in its editor, seen by Ada with `people` in the people directory, which has `loaded`. */
   const editing = (m: Message, people: People, loaded = true) => {
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn(), runShortcut: vi.fn(() => Promise.resolve(true)) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     return (
       <PeopleContext value={people}>
@@ -1898,7 +1935,7 @@ describe("Edit your profile", () => {
   it("names the author and whoever reacted as the people directory lists them now, so a rename shows on messages sent before it", () => {
     const listed = (user: User, name: string) => [user.id, { ...user, name, bio: null, role: "member", status: "active", avatarUrl: `/users/${user.id}/avatar` }] as const;
     const m = message({ boosts: [boost("b1", grace, "👍"), boost("b2", { id: "u3", name: "Linus" }, "👍")] });
-    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn() };
+    const actions = { boost: vi.fn(), unboost: vi.fn(), edit: vi.fn(), remove: vi.fn(), click: vi.fn(), runShortcut: vi.fn(() => Promise.resolve(true)) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     render(
       <PeopleContext value={new Map([listed(ada, "Ada King"), listed(grace, "Grace Hopper")])}>
@@ -1977,7 +2014,7 @@ describe("Thread follow in message actions", () => {
         return () => void listeners.delete(listener);
       },
     };
-    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), runShortcut: vi.fn(async () => true), click: vi.fn(async () => true) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const me = { ...ada, administrator: false };
 
@@ -2050,7 +2087,7 @@ describe("Thread follow in message actions", () => {
         return () => void listeners.delete(listener);
       },
     };
-    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), runShortcut: vi.fn(async () => true), click: vi.fn(async () => true) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const root = message({ id: "m-root", creator: grace });
     render(
@@ -2091,7 +2128,7 @@ describe("Thread follow in message actions", () => {
         return () => void listeners.delete(listener);
       },
     };
-    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), click: vi.fn(async () => true) };
+    const actions = { boost: vi.fn(() => true), unboost: vi.fn(() => true), edit: vi.fn(() => true), remove: vi.fn(() => true), runShortcut: vi.fn(async () => true), click: vi.fn(async () => true) };
     const editors = { open: vi.fn(), close: vi.fn(), returnFocus: vi.fn(), attach: vi.fn(), reply: vi.fn() };
     const me = { ...ada, administrator: false };
 

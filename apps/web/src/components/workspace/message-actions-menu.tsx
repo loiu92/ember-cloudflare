@@ -16,14 +16,16 @@ import {
   type RefObject,
 } from "react";
 import { QUICK_REACTION_COUNT, REACTIONS, type Message, type StoredFile } from "@ember/protocol";
+import type { Shortcut } from "@ember/protocol/bots";
 import type { DisplayNode } from "@ember/richtext/dom";
-import { Bell, BellOff, ChatPlusIn, Copy, Download, Edit, Emoji, MessageText, MoreHoriz, QuoteMessage, ShareAndroid, Trash, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
+import { Bell, BellOff, ChatPlusIn, Copy, Download, Edit, Emoji, MessageText, MoreHoriz, QuoteMessage, ShareAndroid, Sparks, Trash, TriangleFlag, UserXmark } from "@/components/icons/iconoir";
 import { PageLink } from "@/components/page-link";
 import { ShareButton } from "@/components/share-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { mentionedPerson, PeopleContext, useNameOf } from "@/hooks/use-directory";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { RoomsContext } from "@/hooks/use-rooms";
+import { useShortcuts } from "@/hooks/use-shortcuts";
 import { permalinkOf } from "@/hooks/use-route";
 import { ThreadFollowContext, threadFollowLabel } from "@/hooks/use-thread-follows";
 import { copyWithSuccess } from "@/lib/clipboard";
@@ -77,6 +79,8 @@ interface Props {
   /** Writes a reply in the composer, given the quote it starts with. */
   onQuote: (quote: string) => void;
   onEdit: () => void;
+  /** Runs one of the workspace's shortcuts on the message, as one of its items is picked. */
+  onRunShortcut: (shortcutId: string) => void;
   /** Deletes the message, from More actions, answering whether the deletion was sent. */
   onDelete: () => boolean;
   /** Opens the message's Custom reaction form, from New boost. */
@@ -121,7 +125,7 @@ export interface MessageActionsHandle {
  * Report message on someone else's message, and on messages you can change, Edit message and Delete
  * message.
  */
-export function MessageActionsMenu({ message, nodes, row, threaded, editable, threadPath, onReact, onQuote, onEdit, onDelete, onNewBoost, block, onReport, ref }: Props) {
+export function MessageActionsMenu({ message, nodes, row, threaded, editable, threadPath, onReact, onQuote, onEdit, onRunShortcut, onDelete, onNewBoost, block, onReport, ref }: Props) {
   const [open, setOpen] = useState(false);
   const [trayOpen, setTrayOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
@@ -213,6 +217,12 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
   const edit = () => {
     close();
     onEdit();
+  };
+
+  // A shortcut closes the menu too, and its bot answers in its own time, which the flash tells of.
+  const runShortcut = (shortcut: Shortcut) => {
+    close();
+    onRunShortcut(shortcut.id);
   };
 
   // New boost closes the bar too, and the form it opens takes focus.
@@ -614,10 +624,33 @@ export function MessageActionsMenu({ message, nodes, row, threaded, editable, th
                 </button>
               </>
             )}
+            {actionsOpen && <ShortcutItems onRun={runShortcut} />}
           </div>
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * The workspace's message shortcuts, below the built-ins: a Sparks before each's name, as the bots'
+ * actions are, and one to a line, as the menu's other items are. Reading them asks the Worker as the
+ * menu opens, so a menu of none — none registered, none come yet, or why they couldn't be had — shows
+ * the built-ins alone.
+ */
+function ShortcutItems({ onRun }: { onRun: (shortcut: Shortcut) => void }) {
+  const shortcuts = useShortcuts();
+  if (shortcuts.length === 0) return null;
+  return (
+    <>
+      <hr className="my-1 border-message-border" />
+      {shortcuts.map((shortcut) => (
+        <button key={shortcut.id} type="button" className={ITEM} onClick={() => onRun(shortcut)}>
+          <Sparks />
+          {shortcut.name}
+        </button>
+      ))}
+    </>
   );
 }
 
