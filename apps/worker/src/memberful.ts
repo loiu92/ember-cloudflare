@@ -1,4 +1,12 @@
-import { MEMBERFUL_CONNECTED, MEMBERFUL_PROBLEM_PARAM, welcomePath, type AccountSettings, type MemberfulConnection, type MemberfulSignInProblem, type UserId } from "@ember/protocol";
+import {
+  MEMBERFUL_CONNECTED,
+  MEMBERFUL_PROBLEM_PARAM,
+  welcomePath,
+  type AccountSettings,
+  type MemberfulConnection,
+  type MemberfulSignInProblem,
+  type UserId,
+} from "@ember/protocol";
 import { memberfulSiteKept, parseMemberfulKeysChange, type MemberfulSaved } from "@ember/protocol/memberful";
 import { authenticate, clientOf, credentialsOf, newSessionToken, sessionCookie, tokenDigest } from "./auth";
 import { bytesUpTo, jsonBodyOf, MAX_JSON_BODY_BYTES } from "./bodies";
@@ -6,9 +14,19 @@ import { originFor } from "./custom-domain";
 import { fromHex } from "./encoding";
 import type { Env } from "./env";
 import { notFound } from "./error-pages";
+import { clientIpOf } from "./runtime";
 import { backTo as backToPage, backToSignIn as backToSignInWith, expiredStateCookie as expiredCookie, keptStateOf as keptCookieOf, redirect, returnPathOf, stateCookie as cookieKeeping } from "./external-sign-in";
-import { deployedMemberfulOf, isSubject, memberfulWebhooksOf, memberWhoSignedIn, refusalOfMemberfulKeys, type MemberfulKeys, type MemberfulSetup } from "./memberful-api";
-import { formAnswer, home } from "./pages";
+import {
+  deployedMemberfulOf,
+  isSubject,
+  memberfulWebhooksOf,
+  memberWhoSignedIn,
+  refusalOfMemberfulKeys,
+  type MemberfulKeys,
+  type MemberfulSetup,
+} from "./memberful-api";
+import { memberfulMatchCookie } from "./memberful-match";
+import { formAnswer, home, withCookies } from "./pages";
 import { urlOf } from "./request-url";
 import { isToken } from "./secrets";
 import { MEMBERFUL_ROUND_TRIP_MS, workspace } from "./workspace";
@@ -24,6 +42,8 @@ import { NOTHING_KEPT } from "./workspace-store";
 // password. While it's members only, someone who has an account here already connects their Memberful
 // account to it the same way, once their password has checked out, from their profile, or as they sign
 // in: the Workspace keeps the state's digest for the callback, which connects the account to theirs.
+// Someone here with the Memberful account's address, who signs in with Memberful before connecting it, is
+// asked for their password then, which connects it (memberful-match.ts).
 //
 // The keys are the deployment's secrets, `MEMBERFUL_URL` and the rest, which take the place of any
 // others, or else the ones an administrator gives Ember in Set up Memberful, which the Workspace keeps
@@ -56,8 +76,9 @@ export async function memberfulFor(env: Env): Promise<MemberfulSetup | null> {
 /** The Memberful site whose members sign in, as `memberfulFor` has it, or null without its keys. */
 export const memberfulSiteFor = async (env: Env) => (await memberfulFor(env))?.site ?? null;
 
-/** Sends the browser back to sign in, which says why signing in with Memberful didn't work. */
-const backToSignIn = (request: Request, problem: MemberfulSignInProblem) => backToSignInWith(request, MEMBERFUL_PROBLEM_PARAM, problem);
+/** Sends the browser back to sign in, which says why signing in with Memberful didn't work, with `emailAddress` filled in when given. */
+const backToSignIn = (request: Request, problem: MemberfulSignInProblem, emailAddress?: string | null) =>
+  backToSignInWith(request, MEMBERFUL_PROBLEM_PARAM, problem, emailAddress);
 
 /** Sends the browser back to `returnPath`, a page of the workspace, which says how connecting Memberful went: `outcome`. */
 const backTo = (request: Request, returnPath: string, outcome: MemberfulSignInProblem | typeof MEMBERFUL_CONNECTED) =>
@@ -156,10 +177,11 @@ async function signedInWithMemberful(request: Request, env: Env): Promise<Respon
   // nobody in and connects nothing, nor does a callback without a code.
   if (!kept || state === null || !(await isToken(state, kept.state)) || !code) return backToSignIn(request, "failed");
   // Each try counts against the address's sign-in limit, before Memberful is asked anything.
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const ip = clientIpOf(request, env) ?? "unknown";
   const connection = kept.connecting ? await tokenDigest(kept.state, env.SESSION_SECRET) : null;
   const [begun, signedIn] = await Promise.all([workspace(env).beginSignInElsewhere(ip, connection), authenticate(request, env)]);
-  const back = (problem: MemberfulSignInProblem) => (signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem));
+  const back = (problem: MemberfulSignInProblem, emailAddress?: string | null) =>
+    signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem, emailAddress);
   if (begun === "limited") return back("refused");
   if (begun === "expired") return back("failed");
   const member = await memberWhoSignedIn(keys, code);
@@ -171,12 +193,19 @@ async function signedInWithMemberful(request: Request, env: Env): Promise<Respon
   const staying = connecting !== null && signedIn?.user.id === connecting.userId;
   const user =
     connecting === null
-      ? await workspace(env).signInElsewhere("memberful", keys.site, member, begunAt, digest, clientOf(request), NOTHING_KEPT)
-      : await workspace(env).connectElsewhere("memberful", keys.site, member, begunAt, connecting, staying ? null : digest, clientOf(request), NOTHING_KEPT);
+      ? await workspace(env).signInElsewhere("memberful", keys.site, member, begunAt, digest, clientOf(request, env), NOTHING_KEPT)
+      : await workspace(env).connectElsewhere("memberful", keys.site, member, begunAt, connecting, staying ? null : digest, clientOf(request, env), NOTHING_KEPT);
   if (user === "connected") return backTo(request, kept.returnPath, MEMBERFUL_CONNECTED);
   // Someone new chooses how people here see them first.
   if (user === "joined") return redirect(new URL(welcomePath(kept.returnPath), request.url).href, sessionCookie(request, token));
-  if (typeof user === "string") return back(user);
+  if (typeof user === "string") {
+    console.warn(`${connecting === null ? "Signing in" : "Connecting an account"} with Memberful refused: ${user}`);
+    if (user !== "taken" || member.emailAddress === null) return back(user);
+    const answer = back(user, member.emailAddress);
+    // Signed in as someone else, the browser goes back to its page, which asks for no password.
+    if (signedIn) return answer;
+    return withCookies(answer, await memberfulMatchCookie(request, env, { site: keys.site, id: member.id, fullName: member.fullName, emailAddress: member.emailAddress, readAt: begunAt }));
+  }
   return redirect(new URL(kept.returnPath, request.url).href, sessionCookie(request, token));
 }
 

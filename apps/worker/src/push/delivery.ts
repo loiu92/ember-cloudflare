@@ -12,7 +12,7 @@ import { encryptPush, InvalidPushKeyError, PushArgumentError, vapidAuthorization
 // forgotten, and any other failure is logged.
 
 /** Whom push services may contact about this deployment's pushes when VAPID_SUBJECT doesn't say: the project. */
-export const DEFAULT_VAPID_SUBJECT = "https://github.com/NYLLON-SOFTWARE/ember-cloudflare";
+export const DEFAULT_VAPID_SUBJECT = "https://github.com/NYLLON-SOFTWARE/ember";
 
 /** How long a push service keeps a message's push for a browser that's away: four weeks, as the gem's `ttl` has it. */
 const TTL_SECONDS = 4 * 7 * 24 * 60 * 60;
@@ -27,8 +27,6 @@ const encoder = new TextEncoder();
  * service said they're gone (404 or 410), and those whose keys no push can be encrypted for. Any other
  * failure is logged. An endpoint that's no longer at a permitted push service is skipped, and so is a
  * subscription `pushable` says may no longer have pushes, or can't say about, asked just before each is
- * sent: a push can wait its turn while its person is banned or hushed (Do not disturb). `send` stands
- * in for `fetch` in tests.
  * sent: a push can wait its turn while its person is banned. A push service keeps an invitation's push
  * as long as the invitation says, and a message's for weeks. `send` stands in for `fetch` in tests.
  */
@@ -36,8 +34,10 @@ export async function sendPushes(env: Env, pushes: Array<MessagePush | Invitatio
   const push = await webPush(env);
   if (!push.on) return [];
   const deliveries = pushes.flatMap((pushed) => {
-    const ttl = "ttl" in pushed ? pushed.ttl : TTL_SECONDS;
-    return pushed.deliveries.map((delivery) => ({ message: encodedPush(pushed.payload, delivery.badge), delivery, ttl }));
+    // Only an invitation's push has a time to live of its own.
+    const invitation = "ttl" in pushed;
+    const ttl = invitation ? pushed.ttl : TTL_SECONDS;
+    return pushed.deliveries.map((delivery) => ({ message: encodedPush(pushed.payload, delivery.badge, invitation), delivery, ttl }));
   });
   const gone: number[] = [];
   await eachAtMost(deliveries, PUSHES_AT_ONCE, async ({ message, delivery, ttl }) => {
@@ -51,6 +51,31 @@ export async function sendPushes(env: Env, pushes: Array<MessagePush | Invitatio
     }
   });
   return gone;
+}
+
+/**
+ * `pushes` split into lists of at most `size` deliveries, in order, a push whose deliveries are split
+ * going in each list with its own share of them.
+ */
+export function pushesInChunks<T extends MessagePush | InvitationPush>(pushes: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  let chunk: T[] = [];
+  let count = 0;
+  for (const push of pushes) {
+    for (let start = 0; start < push.deliveries.length; ) {
+      const deliveries = push.deliveries.slice(start, start + size - count);
+      chunk.push({ ...push, deliveries });
+      start += deliveries.length;
+      count += deliveries.length;
+      if (count === size) {
+        chunks.push(chunk);
+        chunk = [];
+        count = 0;
+      }
+    }
+  }
+  if (chunk.length > 0) chunks.push(chunk);
+  return chunks;
 }
 
 /**

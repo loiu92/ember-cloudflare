@@ -6,7 +6,33 @@ import { env } from "cloudflare:workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MESSAGE_GONE } from "../src/chat-room";
 import type { Env } from "../src/env";
-import { api, connect, cookieOf, cutOff, freshDeploy, freshRoom, origin, post, pushBrowser, reconnect, recordedImage, roomSql, roomStub, searchSql, sendPart, settle, shown, signIn, startUpload, workspaceSql, workspaceStub, type Client, type PushBrowser, type Session, type Socket } from "./support";
+import {
+  api,
+  connect,
+  cookieOf,
+  cutOff,
+  freshDeploy,
+  freshRoom,
+  origin,
+  post,
+  pushBrowser,
+  reconnect,
+  recordedImage,
+  roomSql,
+  roomStub,
+  searchSql,
+  sendPart,
+  settle,
+  shown,
+  signIn,
+  startUpload,
+  workspaceSql,
+  workspaceStub,
+  type Client,
+  type PushBrowser,
+  type Session,
+  type Socket,
+} from "./support";
 
 // Slack's threads: a reply in a message's thread, sent only there or to the room too, its summary under
 // the message, and whom it marks unread, pushes to and delivers to.
@@ -310,7 +336,7 @@ describe("Whom a reply reaches", () => {
     expect(await lastMessageAt(room)).toBe(sent.createdAt);
   });
 
-  it("neither reads the room through a socket that shows a thread apart from its timeline, as a huddle shows its own, nor counts its person as there for what's said in the room", async () => {
+  it("neither reads the room through a socket that shows a thread apart from its timeline, as a hang shows its own, nor counts its person as there for what's said in the room", async () => {
     const room = await freshRoom("apart");
     const ada = await connect(room, "Ada", { visible: true });
     const grace = await signIn("Grace");

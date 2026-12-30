@@ -1,11 +1,11 @@
 import { AVATAR_PATH, USERNAME_TAKEN, type Bootstrap, type Me, type Profile, type ProfileAnswer } from "@ember/protocol";
 import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadPage } from "@/lib/page";
 import { returnPath } from "@/lib/return-path";
 import { CHROME_MAC } from "@/test-platforms";
 import { WelcomePage } from "./welcome-page";
-import userEvent from "@testing-library/user-event";
 
 vi.mock("@/lib/page", () => ({ loadPage: vi.fn() }));
 vi.mock("@/lib/previews", () => ({ avatarVariantOf: vi.fn(async () => new Blob(["variant"], { type: "image/webp" })) }));
@@ -17,10 +17,11 @@ const workspace: Omit<Bootstrap, "user"> = {
   setupPlaceholders: { name: "Kevin Rose", emailAddress: "kevin@kevinrose.com" },
   guestSignIn: false,
   signInWithMemberful: true,
+  memberfulCodes: false,
   signInWithSso: null,
   turnstileSiteKey: null,
   passwordResetCodes: false,
-  account: { name: "Fernwood", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, logo: null, customDomain: null, joinLink: false, openSignUp: false, memberfulJoin: true, memberfulSignIn: true, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true },
+  account: { name: "Fernwood", tagline: "", hideTranslationButtons: true, customStyles: "", restrictRoomCreation: false, restrictChannelMentions: false, restrictEveryoneMention: false, warnBeforeNotifying: true, joinMessages: true, logo: null, customDomain: null, joinLink: false, openSignUp: false, memberfulJoin: true, memberfulSignIn: true, ssoJoin: false, ssoSignIn: false, emailDomainSignUp: false, emailDomains: [], navigationIcons: {}, huddles: false, huddleCameras: true, huddleScreens: true, huddleVideo: "hd", theme: "ember" },
   version: "0.1",
   vapidPublicKey: null,
   platform: CHROME_MAC,
@@ -33,6 +34,7 @@ const profile: Profile = {
   username: "katherinejohnson",
   emailAddress: "katherine@example.com",
   bio: null,
+  website: null,
   avatarUrl: INITIALS,
   avatar: false,
   password: false,
@@ -42,7 +44,6 @@ const profile: Profile = {
   assistant: null,
   apps: [],
   outsideAi: null,
-  dndUntil: null,
 };
 const answer = (profile: Profile) => Response.json({ profile, transferId: "u2.t" } satisfies ProfileAnswer);
 

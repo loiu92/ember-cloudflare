@@ -1,6 +1,18 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
-import { DEFAULT_GROUPS_CLAIM, DEFAULT_SSO_NAME, MAX_CLIENT_ID_LENGTH, MAX_CLIENT_SECRET_LENGTH, MAX_ISSUER_LENGTH, MAX_SSO_NAME_LENGTH, parseSsoSetup, SSO_CALLBACK_PATH, SSO_LOGOUT_PATH, type SsoField, type SsoSettings } from "@ember/protocol/sso";
-import { Field, FIELD_INPUT } from "@/components/field";
+import {
+  DEFAULT_GROUPS_CLAIM,
+  DEFAULT_SSO_NAME,
+  MAX_CLIENT_ID_LENGTH,
+  MAX_CLIENT_SECRET_LENGTH,
+  MAX_ISSUER_LENGTH,
+  MAX_SSO_NAME_LENGTH,
+  parseSsoSetup,
+  SSO_CALLBACK_PATH,
+  SSO_LOGOUT_PATH,
+  type SsoField,
+  type SsoSettings,
+} from "@ember/protocol/sso";
+import { FIELD_INPUT, Field } from "@/components/field";
 import { Xmark } from "@/components/icons/iconoir";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -9,7 +21,7 @@ import { useMounted } from "@/hooks/use-mounted";
 import { ApiError, isSignedOut, saveSso } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Actions } from "./assistant-setup";
-import { HIDDEN } from "./huddles-steps";
+import { HIDDEN } from "./hangs-steps";
 import { NOTE } from "./model-picker";
 import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE } from "./unsaved-changes";
 
@@ -18,7 +30,7 @@ import { DIALOG, DIALOG_BACKDROP, DIALOG_CLOSE, DIALOG_TITLE } from "./unsaved-c
 // issuer and the app's keys, in a dialog that the Single sign-on card of Membership's ways to join
 // opens. The Worker reads the provider's discovery document before keeping them, saying on the field
 // it's about why it didn't, if it didn't. While the deployment's secrets give the issuer and the app,
-// the dialog shows them as they are, and sets the rest. Styled as Set up huddles is.
+// the dialog shows them as they are, and sets the rest. Styled as Set up hangs is.
 
 /** Where it's at: the provider and its app, or done. */
 type Step = "provider" | "done";

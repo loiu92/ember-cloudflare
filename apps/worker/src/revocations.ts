@@ -1,4 +1,4 @@
-import type { CloseCode, RoomId } from "@ember/protocol";
+import type { CloseCode, RoomId, UserId } from "@ember/protocol";
 import { statement, type Db } from "./db";
 
 // Revoking access to rooms: what the Workspace's outbox asks of a room (src/workspace.ts), and the
@@ -7,7 +7,11 @@ import { statement, type Db } from "./db";
 
 /** The sockets one revocation closes in a room, and what it closes them with. */
 export interface Revocation {
-  /** A person's id, for all their sockets, `sessionTag(id)` for one session's, `addressTag(ip)` for those from an IP address, `EVERYONE`, or `OPEN_ROOMS_ONLY`. */
+  /**
+   * A person's id, for all their sockets, `sessionTag(id)` for one session's, `addressTag(ip)` for those
+   * from an IP address, `EVERYONE`, `OPEN_ROOMS_ONLY`, `connectionTag(id)`, `EVERY_CONNECTION`, or
+   * `claimTag(id)`.
+   */
   tag: string;
   code: CloseCode;
 }
@@ -46,11 +50,42 @@ export const EVERYONE = "*";
  */
 export const OPEN_ROOMS_ONLY = "*open";
 
+/** What the tag for an AI app's connection starts with. */
+export const CONNECTION_TAG_PREFIX = "ai:";
+
+/**
+ * The tag a revocation names once the connection `id` of an AI app (`outside/store`) has ended, or its
+ * person may no longer come in, for what the app sends: the room turns away what the Workspace let it
+ * send before. No socket carries it.
+ */
+export const connectionTag = (id: string) => `${CONNECTION_TAG_PREFIX}${id}`;
+
+/**
+ * The tag a revocation names once turning outside AI off has ended every AI app's connection, as
+ * `connectionTag` does for one, so that a room hears of them all at once. No socket carries it, and no
+ * person's id or session's tag can be it.
+ */
+export const EVERY_CONNECTION = "*ai";
+
+/** What the tag for an account that became its email address's owner's starts with. */
+export const CLAIM_TAG_PREFIX = "c:";
+
+/**
+ * The tag a revocation names once an account has become its email address's owner's
+ * (`Workspace.claimAccount`), for what reaches a room as its person's with no session to revoke: a
+ * message they'd scheduled, or one from an AI app they'd connected, which the Workspace let through
+ * before. No socket carries it, so a room that hears of it late closes none of the owner's.
+ */
+export const claimTag = (userId: UserId) => `${CLAIM_TAG_PREFIX}${userId}`;
+
 /**
  * How long the Workspace's word that someone may open a room holds. The Worker passes it on at once,
  * so an older one has been held up somewhere, and its socket is told to connect again for a new one.
  */
 export const AUTHORIZATION_TTL_MS = 60_000;
+
+/** Whether the Workspace's word, given at `authorizedAt`, has been held up too long to trust. */
+export const heldUpTooLong = (authorizedAt: number, now = Date.now()) => !(now - authorizedAt <= AUTHORIZATION_TTL_MS);
 
 /**
  * How long a room keeps a revocation: an authorization's lifetime, with a few more minutes in case
@@ -77,7 +112,7 @@ export class Revocations {
    * it's too old to trust.
    */
   async refuse(tags: string[], authorizedAt: number, now = Date.now()): Promise<boolean> {
-    if (!(now - authorizedAt <= AUTHORIZATION_TTL_MS)) return true;
+    if (heldUpTooLong(authorizedAt, now)) return true;
     const recent = await this.read(now);
     // At or before: the clock only counts milliseconds, and a check in the same one as the
     // revocation may have read what came before it.

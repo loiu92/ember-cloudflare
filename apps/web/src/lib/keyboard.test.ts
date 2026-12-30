@@ -1,5 +1,28 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { backShortcut, breaksLine, formattingKeys, formattingShortcut, forwardShortcut, huddleShortcut, muteShortcut, opensFind, opensShortcuts, pressedAlone, savesEdit, sendsMessage, SHORTCUTS, snippetShortcut, togglesHuddle, togglesMute, uploadsFiles, uploadShortcut, writesSnippet } from "./keyboard";
+import {
+  backShortcut,
+  breaksLine,
+  editorsOwnShortcut,
+  formattingKeys,
+  forwardShortcut,
+  formattingShortcut,
+  hangShortcut,
+  muteShortcut,
+  opensFind,
+  opensShortcuts,
+  opensThreads,
+  SHORTCUTS,
+  pressedAlone,
+  savesEdit,
+  sendsMessage,
+  snippetShortcut,
+  threadsShortcut,
+  togglesHang,
+  togglesMute,
+  uploadShortcut,
+  uploadsFiles,
+  writesSnippet,
+} from "./keyboard";
 
 function pointer(coarse: boolean) {
   vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)" && coarse }));
@@ -154,6 +177,18 @@ describe("formattingShortcut", () => {
   });
 });
 
+describe("editorsOwnShortcut", () => {
+  it("knows Cmd or Ctrl+B, I and U, which the editor takes itself, and nothing else", () => {
+    on("MacIntel");
+    for (const key of ["b", "i", "u"]) expect(editorsOwnShortcut(press(key, { code: `Key${key.toUpperCase()}`, metaKey: true })), key).toBe(true);
+    expect(editorsOwnShortcut(press("b", { code: "KeyB", ctrlKey: true }))).toBe(false);
+    expect(editorsOwnShortcut(press("B", { code: "KeyB", metaKey: true, shiftKey: true }))).toBe(false);
+    expect(editorsOwnShortcut(press("X", { code: "KeyX", metaKey: true, shiftKey: true }))).toBe(false);
+    on("Linux x86_64");
+    expect(editorsOwnShortcut(press("b", { code: "KeyB", ctrlKey: true }))).toBe(true);
+  });
+});
+
 describe("formattingKeys", () => {
   it("names a formatting button's first keys as the keyboard does, and as screen readers hear them", () => {
     on("MacIntel");
@@ -169,42 +204,42 @@ describe("formattingKeys", () => {
   });
 });
 
-describe("togglesHuddle", () => {
+describe("togglesHang", () => {
   it("takes Ctrl+Alt+Shift+H, but on Apple's devices", () => {
     on("Win32");
-    expect(togglesHuddle(press("H", { code: "KeyH", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(true);
-    expect(togglesHuddle(press("h", { code: "KeyH", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(true);
-    expect(togglesHuddle(press("H", { code: "KeyH", metaKey: true, altKey: true, shiftKey: true }))).toBe(false);
+    expect(togglesHang(press("H", { code: "KeyH", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(true);
+    expect(togglesHang(press("h", { code: "KeyH", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(true);
+    expect(togglesHang(press("H", { code: "KeyH", metaKey: true, altKey: true, shiftKey: true }))).toBe(false);
   });
 
   it("takes Cmd+Option+Shift+H on a Mac, where Option makes the key type another letter", () => {
     on("MacIntel");
-    expect(togglesHuddle(press("Ó", { code: "KeyH", metaKey: true, altKey: true, shiftKey: true }))).toBe(true);
-    expect(togglesHuddle(press("Ó", { code: "KeyH", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(false);
+    expect(togglesHang(press("Ó", { code: "KeyH", metaKey: true, altKey: true, shiftKey: true }))).toBe(true);
+    expect(togglesHang(press("Ó", { code: "KeyH", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(false);
   });
 
   it("takes the key that types H on a keyboard laid out another way", () => {
     on("Linux x86_64");
-    expect(togglesHuddle(press("H", { code: "KeyJ", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(true);
+    expect(togglesHang(press("H", { code: "KeyJ", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(true);
   });
 
   it("leaves the browser's own Cmd+Shift+H and Ctrl+Shift+H, and H with anything less", () => {
     on("MacIntel");
-    expect(togglesHuddle(press("H", { code: "KeyH", metaKey: true, shiftKey: true }))).toBe(false);
+    expect(togglesHang(press("H", { code: "KeyH", metaKey: true, shiftKey: true }))).toBe(false);
     on("Win32");
-    expect(togglesHuddle(press("H", { code: "KeyH", ctrlKey: true, shiftKey: true }))).toBe(false);
-    expect(togglesHuddle(press("h", { code: "KeyH", ctrlKey: true, altKey: true }))).toBe(false);
-    expect(togglesHuddle(press("H", { code: "KeyH", altKey: true, shiftKey: true }))).toBe(false);
-    expect(togglesHuddle(press("H", { code: "KeyH", ctrlKey: true, metaKey: true, altKey: true, shiftKey: true }))).toBe(false);
-    expect(togglesHuddle(press("H", { code: "KeyH", ctrlKey: true, altKey: true, shiftKey: true, isComposing: true }))).toBe(false);
-    expect(togglesHuddle(press("G", { code: "KeyG", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(false);
+    expect(togglesHang(press("H", { code: "KeyH", ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(togglesHang(press("h", { code: "KeyH", ctrlKey: true, altKey: true }))).toBe(false);
+    expect(togglesHang(press("H", { code: "KeyH", altKey: true, shiftKey: true }))).toBe(false);
+    expect(togglesHang(press("H", { code: "KeyH", ctrlKey: true, metaKey: true, altKey: true, shiftKey: true }))).toBe(false);
+    expect(togglesHang(press("H", { code: "KeyH", ctrlKey: true, altKey: true, shiftKey: true, isComposing: true }))).toBe(false);
+    expect(togglesHang(press("G", { code: "KeyG", ctrlKey: true, altKey: true, shiftKey: true }))).toBe(false);
   });
 
   it("names its keys as the keyboard does, and as screen readers hear them", () => {
     on("MacIntel");
-    expect(huddleShortcut()).toEqual({ keys: ["⌘", "⌥", "⇧", "H"], aria: "Meta+Alt+Shift+H" });
+    expect(hangShortcut()).toEqual({ keys: ["⌘", "⌥", "⇧", "H"], aria: "Meta+Alt+Shift+H" });
     on("Win32");
-    expect(huddleShortcut()).toEqual({ keys: ["Ctrl", "Alt", "Shift", "H"], aria: "Control+Alt+Shift+H" });
+    expect(hangShortcut()).toEqual({ keys: ["Ctrl", "Alt", "Shift", "H"], aria: "Control+Alt+Shift+H" });
   });
 });
 
@@ -350,9 +385,31 @@ describe("SHORTCUTS", () => {
     expect(navigate.slice(0, 2).map((row) => row.keys(false))).toEqual([backShortcut(false).keys, forwardShortcut(false).keys]);
   });
 
-  it("lists the huddle keys as their buttons' tooltips show them", () => {
-    const huddles = SHORTCUTS.find(({ group }) => group === "Huddles")!.rows;
-    expect(huddles.map((row) => row.keys(true))).toEqual([huddleShortcut(true).keys, muteShortcut(true).keys]);
-    expect(huddles.map((row) => row.keys(false))).toEqual([huddleShortcut(false).keys, muteShortcut(false).keys]);
+  it("lists the hang keys as their buttons' tooltips show them", () => {
+    const hangs = SHORTCUTS.find(({ group }) => group === "Hangs")!.rows;
+    expect(hangs.map((row) => row.keys(true))).toEqual([hangShortcut(true).keys, muteShortcut(true).keys]);
+    expect(hangs.map((row) => row.keys(false))).toEqual([hangShortcut(false).keys, muteShortcut(false).keys]);
+  });
+});
+
+describe("opensThreads", () => {
+  it("takes Cmd+Shift+T on Apple devices and Ctrl+Shift+T elsewhere", () => {
+    on("MacIntel");
+    expect(opensThreads(press("T", { code: "KeyT", metaKey: true, shiftKey: true }))).toBe(true);
+    expect(opensThreads(press("T", { code: "KeyT", ctrlKey: true, shiftKey: true }))).toBe(false);
+    expect(opensThreads(press("t", { code: "KeyT", metaKey: true }))).toBe(false);
+
+    on("Win32");
+    expect(opensThreads(press("T", { code: "KeyT", ctrlKey: true, shiftKey: true }))).toBe(true);
+    expect(opensThreads(press("T", { code: "KeyT", metaKey: true, shiftKey: true }))).toBe(false);
+    expect(opensThreads(press("T", { code: "KeyT", ctrlKey: true, shiftKey: true, altKey: true }))).toBe(false);
+    expect(opensThreads(press("T", { code: "KeyT", ctrlKey: true, shiftKey: true, isComposing: true }))).toBe(false);
+  });
+
+  it("describes its keys for tooltips and SHORTCUTS", () => {
+    expect(threadsShortcut(true)).toEqual({ keys: ["⌘", "⇧", "T"], aria: "Meta+Shift+T" });
+    expect(threadsShortcut(false)).toEqual({ keys: ["Ctrl", "Shift", "T"], aria: "Control+Shift+T" });
+    const navigate = SHORTCUTS.find(({ group }) => group === "Navigate")!.rows;
+    expect(navigate.find(({ action }) => action === "Open Threads")!.keys(true)).toEqual(["⌘", "⇧", "T"]);
   });
 });

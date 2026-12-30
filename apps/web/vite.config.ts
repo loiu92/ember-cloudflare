@@ -1,11 +1,11 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import type { Plugin } from "vite";
-import { defineConfig } from "vitest/config";
-import { APP_VERSION_PATH, assetsInHtml, type AppVersion } from "./src/lib/updates.ts";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
+import type { Plugin } from "vite";
+import { defineConfig } from "vitest/config";
+import { APP_VERSION_PATH, assetsInHtml, type AppVersion } from "./src/lib/updates.ts";
 
 /**
  * Serves each icon a room can have as an SVG of its own, which `RoomIcon` draws: Lucide's at
@@ -146,5 +146,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test-setup.ts"],
+    // Node 26 has web storage of its own, whose localStorage is undefined without --localstorage-file, and
+    // Vitest gives the tests jsdom's localStorage and sessionStorage only where Node has none, so the tests'
+    // workers turn Node's off. Node 22 and 24 take the flag too.
+    execArgv: ["--no-experimental-webstorage"],
   },
 });
