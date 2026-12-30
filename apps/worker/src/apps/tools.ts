@@ -1,15 +1,17 @@
 import type { CardAction, UserId } from "@ember/protocol";
 import { CALL_ACTIONS, type AppId, type CallDecision } from "@ember/protocol/apps";
+import { AI_SETTINGS } from "@ember/protocol/prompts";
 import { ToolError, type EmberTool } from "../assistant/tool-calls";
 import type { SlackPayload } from "../bots/slack";
 import type { Env } from "../env";
 import { workspace, type AppCallAccess, type AskedBy } from "../workspace";
 import { toolCard, type Clicked } from "./cards";
 import { appConnector } from "./connector";
+import type { ReadApp, UnreadApp } from "./mcp";
 
 // Connected apps' tools as @ember and the agents use them: an administrator picks them for each
 // (Workspace.pickAgentTools), the room gives them to the model beside Ember's own (tool-calls.ts), and
-// every call asks first, on a card in the room, which whoever asked, or an administrator, allows or not,
+// every call asks first, on a card only whoever asked sees (waiting-calls.ts), which they allow or not,
 // unless the administrator has that agent's calls of the tool always allowed: those are made at once,
 // with nothing posted, as the room's typing line says which tool the agent is using, in a room open to
 // everyone, but never in a DM or a private room, where nothing said goes to an app unless someone there
@@ -50,11 +52,23 @@ const MAX_NAME_LENGTH = 64;
 const plain = (text: string) => text.replace(/[^A-Za-z0-9_-]+/g, "_");
 
 /**
- * `picked`, each by the name its model calls it by: its app's name, then its own, as providers take a
- * name, cut to what they take, and numbered where two would be the same.
+ * A connected app's tool picked for an agent that it isn't given: one its app has changed since it was
+ * picked, which stays set aside until an administrator picks it again, or one its app no longer has,
+ * `gone`. The agent is told of it all the same (`setAsideTool`).
  */
-export function givenTools(picked: readonly PickedTool[]): Array<PickedTool & GivenTool> {
-  const taken = new Set<string>();
+export interface SetAsidePick extends Pick<PickedTool, "appId" | "appName" | "name"> {
+  gone: boolean;
+}
+
+/** What an agent is told of a tool set aside for it, which names it, and whether its app still has it. */
+type ToldOf = Omit<SetAsidePick, "appId">;
+
+/**
+ * `picked`, each by the name its model calls it by: its app's name, then its own, as providers take a
+ * name, cut to what they take, and numbered where two would be the same, or the same as one `given` before.
+ */
+export function givenTools<T extends Pick<PickedTool, "appName" | "name">>(picked: readonly T[], given: readonly string[] = []): Array<T & { as: string }> {
+  const taken = new Set(given);
   return picked.map((tool) => {
     const app = plain(tool.appName).replace(/^_+|_+$/g, "").slice(0, 20) || "app";
     const name = `${app}__${plain(tool.name)}`.slice(0, MAX_NAME_LENGTH);
@@ -124,6 +138,35 @@ export const ownSignInEnded = (appName: string) =>
 export const ownWantsMoreAccess = (appName: string) =>
   `${appName} says this takes more access than the sign-in to it of the person you're answering has. They have to sign in to it again, under Apps on their profile, to allow it.`;
 
+/**
+ * Why Ember won't call `pick`, as its agent is told: its app has changed it since it was picked, or no
+ * longer has it, `gone`, and who can do something about that, for the agent to tell whoever asked.
+ */
+export const whyNotCalled = ({ appName, name, gone }: ToldOf) =>
+  gone
+    ? `${appName} no longer has ${name}, which was picked for you, so Ember can't call it. An administrator can see this on ${appName}'s page, under ${AI_SETTINGS}.`
+    : `${appName} has changed ${name} since it was picked for you, so Ember won't call it until an administrator picks it again on your page, under ${AI_SETTINGS}.`;
+
+/** What a model is told of a call of a tool that's set aside (`whyNotCalled`). */
+export const notCalled = (pick: ToldOf) => `Not run: ${whyNotCalled(pick)} Answer without it, and say so.`;
+
+/**
+ * `pick`, set aside, as its model is given it, by the name it would call it by, `as`: it runs nothing,
+ * but tells the model why it can't be used and who can give it back, so that an agent asked for what it
+ * did says that, and not only that it can't, which tells nobody what to do.
+ */
+export function setAsideTool(pick: SetAsidePick & { as: string }): EmberTool {
+  return {
+    name: pick.as,
+    description: `${pick.name}, a tool of ${pick.appName}, an app this workspace's administrators connected, which you can't use now. ${whyNotCalled(pick)} When someone asks for what it does, say so. Calling it runs nothing.`,
+    // Nothing, written as strict function calling takes it, as the room's own tools are.
+    takes: { type: "object", properties: {}, additionalProperties: false },
+    run: async () => {
+      throw new ToolError(notCalled(pick));
+    },
+  };
+}
+
 /** Why a call isn't made of a tool that isn't its agent's to call any more. */
 export class ToolGone extends ToolError {}
 
@@ -162,10 +205,13 @@ export async function calledFromCard(env: Env, agentId: UserId, tool: GivenTool,
  * with nobody asked, no longer always allowed, isn't called, and neither is one the room doesn't allow
  * any more, or one of an app whose sign-in has ended. A call made with nobody asked is logged, by its
  * tool, as nothing in the room keeps it. One its server refuses as more than Ember's sign-in allows has
- * the Workspace keep what its server asked for, for an administrator to sign in again with. A tool
- * that's whoever `asked`'s own is called as them, with the sign-in they made to its app themselves, or
- * not at all once that has ended: what its server asks for beyond it is kept for them, and what it
- * lists to them isn't read as the app's tools.
+ * the Workspace keep what its server asked for, for an administrator to sign in again with. One its
+ * server describes another way than when it was picked, or no longer lists, isn't called: its app's
+ * tools are read again, which sets it aside, and the model is told who can give it back (`notCalled`),
+ * or, where they couldn't be, only what the call found. A tool that's whoever `asked`'s own is called
+ * as them, with the sign-in they made to its app themselves, or not at all once that has ended: what
+ * its server asks for beyond it is kept for them, and what it lists to them isn't read as the app's
+ * tools, so that one it describes to them another way isn't set aside.
  */
 async function answered(env: Env, agentId: UserId, tool: GivenTool, input: Record<string, unknown>, asked: AskedBy, allows?: AllowsCall): Promise<{ text: string; blocks?: string }> {
   const access = await workspace(env).appToolCall(agentId, tool, allows !== undefined, tool.own ? asked : undefined);
@@ -178,8 +224,9 @@ async function answered(env: Env, agentId: UserId, tool: GivenTool, input: Recor
   }
   if (allows) console.log(`${agentId} called the tool ${tool.name} of app ${tool.appId} without asking first`);
   const { text, failed, changed, scope, blocks } = await appConnector(env).call(access.url, access.key, { name: tool.name, fingerprint: tool.fingerprint }, input);
-  await Promise.all([changed && !access.own && readAgain(env, tool, access), scope !== undefined && wantsScope(env, tool, scope, access)]);
+  const [setAside] = await Promise.all([changed && !access.own ? readAgain(env, tool, access) : null, scope !== undefined && wantsScope(env, tool, scope, access)]);
   if (scope !== undefined) throw new ToolError(`Not run: ${(access.own ? ownWantsMoreAccess : wantsMoreAccess)(tool.appName)}`);
+  if (setAside) throw new ToolError(notCalled(setAside));
   if (failed) throw new ToolError(text);
   return { text, ...(blocks !== undefined && { blocks }) };
 }
@@ -205,15 +252,20 @@ async function carded(tool: GivenTool, blocks: string, show: ShowsCard): Promise
 /**
  * Reads the tools of `tool`'s app again, asked as `access` has it, once a call has found its server no
  * longer lists the tool as it was picked, so that the agents' pages say so, and how it's described now,
- * or that its server has no tools any more. A server that doesn't answer leaves the app as it was, and
- * the tool uncalled all the same.
+ * or that its server has no tools any more: the tool as it's set aside then, or null where it isn't. A
+ * server that doesn't answer, or an app changed meanwhile, leaves the app as it was, and the tool
+ * uncalled all the same.
  */
-async function readAgain(env: Env, tool: GivenTool, access: AppCallAccess): Promise<void> {
+async function readAgain(env: Env, tool: GivenTool, access: AppCallAccess): Promise<SetAsidePick | null> {
   try {
-    const read = await appConnector(env).read(access.url, access.key, true);
-    if (!("error" in read)) await workspace(env).keepAppRead(tool.appId, read, access);
+    // What crosses from the connector is typed as what can cross, which the tools' schemas aren't known to be.
+    const read = (await appConnector(env).read(access.url, access.key, true)) as ReadApp | UnreadApp;
+    if ("error" in read || !(await workspace(env).keepAppRead(tool.appId, read, access))) return null;
+    const listed = read.tools.find(({ name }) => name === tool.name);
+    return listed?.fingerprint === tool.fingerprint ? null : { appId: tool.appId, appName: tool.appName, name: tool.name, gone: !listed };
   } catch (error) {
     console.error(`Reading the tools of app ${tool.appId} again, after a call found one changed, failed: ${error instanceof Error ? error.name : "unknown error"}`);
+    return null;
   }
 }
 
@@ -236,10 +288,13 @@ const CALL_BLOCK = "ember.call";
 export const MAX_SHOWN_INPUT_LENGTH = 3_000;
 
 /** What a model is told of a call with more than a card shows. */
-export const TOO_LONG_TO_SHOW = `Not run: what you called it with is longer than the ${MAX_SHOWN_INPUT_LENGTH.toLocaleString("en-US")} characters, as JSON, that the call's card in the room can show. Call it with less.`;
+export const TOO_LONG_TO_SHOW = `Not run: what you called it with is longer than the ${MAX_SHOWN_INPUT_LENGTH.toLocaleString("en-US")} characters, as JSON, that the call's card can show. Call it with less.`;
 
-/** What a tool is called with as its card shows it: nothing for no fields, or else indented JSON. */
-const written = (input: Record<string, unknown>) => (Object.keys(input).length === 0 ? "" : JSON.stringify(input, null, 2));
+/** What a tool is called with as JSON, as its length is counted against what a card shows. */
+const written = (input: Record<string, unknown>) => JSON.stringify(input, null, 2);
+
+/** The most characters a value can have to show on its field's line, as one line, rather than under it. */
+const MAX_LINE_VALUE_LENGTH = 60;
 
 /** What a call's card says once it's answered, or once it waited too long. */
 export const CALL_OUTCOMES = {
@@ -251,29 +306,80 @@ export const CALL_OUTCOMES = {
 /** Text shown as it's written: a name like `:tada:` in what a tool is called with is shown as it goes to the app, not as an emoji. */
 const plainText = (text: string) => ({ type: "plain_text", text, emoji: false });
 
-/** The blocks every card of a call starts with: its `header`, the tool and what it's called with, in plain text, as the app and the model wrote them, and a `note` under them. */
+/** Rich text's text, shown as it's written, as a link, a mention or an emoji's name in it doesn't become one, in `style`. */
+const richText = (text: string, style?: { bold?: true; italic?: true }) => ({ type: "text", text, ...(style && { style }) });
+
+/** A field of what a tool is called with by name, as its card labels it: `issue_number` and `perPage` as "Issue number" and "Per page". */
+export function labelOf(field: string): string {
+  const words = field
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[\s_-]+/)
+    .filter((word) => word !== "")
+    .map((word, index) => (index > 0 && /^[A-Z][a-z]/.test(word) ? word.toLowerCase() : word));
+  if (words.length === 0) return field;
+  return [words[0]!.charAt(0).toUpperCase() + words[0]!.slice(1), ...words.slice(1)].join(" ");
+}
+
+const isOneShortLine = (text: string) => text.length <= MAX_LINE_VALUE_LENGTH && !/[\r\n]/.test(text);
+
+/** `text` with each line break a line feed, as a quote shows it: a carriage return breaks the line where it goes, but a browser shows one as a space. */
+const withLineFeeds = (text: string) => text.replace(/\r\n?/g, "\n");
+
+/**
+ * How a card shows a value of what a tool is called with: on its field's line, if it's a short line of text, a
+ * number, true or false, nothing, or a short list of those; or else under it, text as a quote, with its line
+ * breaks, and anything else as the JSON it goes as.
+ */
+function shownValue(value: unknown): { line: Record<string, unknown> } | { under: Record<string, unknown> } {
+  if (value === null || (Array.isArray(value) && value.length === 0)) return { line: richText("none", { italic: true }) };
+  if (value === "") return { line: richText("empty", { italic: true }) };
+  if (typeof value === "number" || typeof value === "boolean") return { line: richText(String(value)) };
+  if (typeof value === "string") return isOneShortLine(value) ? { line: richText(value) } : { under: { type: "rich_text_quote", elements: [richText(withLineFeeds(value))] } };
+  // A list on one line, where nothing in it could be read as two.
+  const listed = Array.isArray(value) && value.every((item) => typeof item === "number" || (typeof item === "string" && item.trim() !== "" && !item.includes(","))) ? value.join(", ") : null;
+  if (listed !== null && isOneShortLine(listed)) return { line: richText(listed) };
+  return { under: { type: "rich_text_preformatted", elements: [richText(JSON.stringify(value, null, 2))] } };
+}
+
+/**
+ * What a tool is called with, as rich text blocks: each field by its label, the short ones a line each, then
+ * the rest, each under its label, every value as the model wrote it, so that nobody allows what they can't see.
+ */
+function inputBlocks(input: Record<string, unknown>): Record<string, unknown>[] {
+  const fields = Object.entries(input).map(([field, value]) => ({ label: richText(`${labelOf(field)}:`, { bold: true }), shown: shownValue(value) }));
+  const lines = fields.flatMap(({ label, shown }) => ("line" in shown ? [[label, richText(" "), shown.line]] : []));
+  const under = fields.flatMap(({ label, shown }) => ("under" in shown ? [{ type: "rich_text_section", elements: [label] }, shown.under] : []));
+  return [
+    ...(lines.length > 0 ? [{ type: "rich_text", elements: [{ type: "rich_text_section", elements: lines.flatMap((line, index) => (index === 0 ? line : [richText("\n"), ...line])) }] }] : []),
+    ...(under.length > 0 ? [{ type: "rich_text", elements: under }] : []),
+  ];
+}
+
+/** The blocks every card of a call starts with: its `header`, the tool and what it's called with, as the app and the model wrote them, and a `note` under them. */
 function callBlocks(header: string, { name }: GivenTool, input: Record<string, unknown>, note: string): Record<string, unknown>[] {
-  const shown = written(input);
+  const nothing = Object.keys(input).length === 0;
   return [
     { type: "header", text: plainText(header) },
-    { type: "section", text: plainText(shown === "" ? `${name}, with nothing` : `${name}, with:\n${shown}`) },
+    { type: "section", text: plainText(nothing ? `${name}, with nothing` : `${name}, with:`) },
+    ...inputBlocks(input),
     { type: "context", elements: [plainText(note)] },
   ];
 }
 
-/** What the card of a call that waits says of who can allow it, and as whom it goes: with Ember's token or sign-in, or, for a tool that's the asker's `own`, as them. */
-export const callNote = (askerName: string, { appName, own }: Pick<GivenTool, "appName" | "own">) =>
-  own
-    ? `${askerName} can allow this call. It goes to ${appName} as ${askerName}, with the sign-in they made to it themselves.`
-    : `${askerName} or an administrator can allow this call. It goes to ${appName} with the token an administrator connected it with.`;
+/**
+ * What the card of a call that waits says, to whoever asked, the only one who sees it, of as whom the call
+ * goes: with Ember's token or sign-in, or, for a tool that's their `own`, as them.
+ */
+export const callNote = ({ appName, own }: Pick<GivenTool, "appName" | "own">) =>
+  own ? `It goes to ${appName} as you, with the sign-in you made to it yourself.` : `It goes to ${appName} with the token an administrator connected it with.`;
 
 /**
- * The card a room posts for a call that waits, as a Slack payload: who wants to use which app, the tool
- * and what it's called with, and Allow once and Deny, or, once it's answered, `outcome` in their place.
+ * The card of a call that waits, as a Slack payload: who wants to use which app, the tool and what it's
+ * called with, and Allow once and Deny, or, once it's answered, `outcome` in their place.
  */
-export function callCard(botName: string, askerName: string, tool: GivenTool, input: Record<string, unknown>, outcome?: string): SlackPayload {
+export function callCard(botName: string, tool: GivenTool, input: Record<string, unknown>, outcome?: string): SlackPayload {
   const button = (decision: CallDecision, label: string, style?: string) => ({ type: "button", text: plainText(label), action_id: CALL_ACTIONS[decision], ...(style && { style }) });
-  const note = outcome ?? callNote(askerName, tool);
+  const note = outcome ?? callNote(tool);
   return {
     blocks: [
       ...callBlocks(`${botName} wants to use ${tool.appName}`, tool, input, note),

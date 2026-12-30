@@ -23,6 +23,7 @@ import {
 import { authenticate, clientOf, credentialsOf, newSessionToken, sessionCookie, tokenDigest } from "./auth";
 import { bodyUpTo, jsonBodyOf } from "./bodies";
 import { originFor } from "./custom-domain";
+import { clientIpOf } from "./runtime";
 import type { Env } from "./env";
 import { notFound } from "./error-pages";
 import { backTo as backToPage, backToSignIn as backToSignInWith, expiredStateCookie, keptStateOf, redirect, returnPathOf, stateCookie, type KeptState } from "./external-sign-in";
@@ -56,8 +57,9 @@ const MAX_LOGOUT_BODY_BYTES = 64 * 1024;
 const problem = (status: number, message: string) => Response.json({ error: message }, { status });
 const NOT_SIGNED_IN = "Not signed in";
 
-/** Sends the browser back to sign in, which says why signing in with the provider didn't work. */
-const backToSignIn = (request: Request, problem: SsoSignInProblem) => backToSignInWith(request, SSO_PROBLEM_PARAM, problem);
+/** Sends the browser back to sign in, which says why signing in with the provider didn't work, with `emailAddress` filled in when given. */
+const backToSignIn = (request: Request, problem: SsoSignInProblem, emailAddress?: string | null) =>
+  backToSignInWith(request, SSO_PROBLEM_PARAM, problem, emailAddress);
 
 /** Sends the browser back to `returnPath`, a page of the workspace, which says how connecting the provider went: `outcome`. */
 const backTo = (request: Request, returnPath: string, outcome: SsoSignInProblem | typeof SSO_CONNECTED) => backToPage(request, returnPath, SSO_PROBLEM_PARAM, outcome);
@@ -173,10 +175,11 @@ async function signedInWithSso(request: Request, env: Env): Promise<Response> {
   // nobody in and connects nothing, nor does a callback without a code, as when someone cancels there.
   if (!kept || !secrets || state === null || !(await isToken(state, kept.state)) || !code) return backToSignIn(request, "failed");
   // Each try counts against the address's sign-in limit, before the provider is asked anything.
-  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const ip = clientIpOf(request, env) ?? "unknown";
   const connection = kept.connecting ? await tokenDigest(kept.state, env.SESSION_SECRET) : null;
   const [begun, signedIn] = await Promise.all([workspace(env).beginSignInElsewhere(ip, connection), authenticate(request, env)]);
-  const back = (problem: SsoSignInProblem) => (signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem));
+  const back = (problem: SsoSignInProblem, emailAddress?: string | null) =>
+    signedIn ? backTo(request, kept.returnPath, problem) : backToSignIn(request, problem, emailAddress);
   if (begun === "limited") return back("refused");
   if (begun === "expired") return back("failed");
   const discovery = await discoveryOf(provider);
@@ -197,12 +200,12 @@ async function signedInWithSso(request: Request, env: Env): Promise<Response> {
   const staying = connecting !== null && signedIn?.user.id === connecting.userId;
   const user =
     connecting === null
-      ? await workspace(env).signInElsewhere("sso", provider.issuer, member, begunAt, digest, clientOf(request), keeping)
-      : await workspace(env).connectElsewhere("sso", provider.issuer, member, begunAt, connecting, staying ? null : digest, clientOf(request), keeping);
+      ? await workspace(env).signInElsewhere("sso", provider.issuer, member, begunAt, digest, clientOf(request, env), keeping)
+      : await workspace(env).connectElsewhere("sso", provider.issuer, member, begunAt, connecting, staying ? null : digest, clientOf(request, env), keeping);
   if (user === "connected") return backTo(request, kept.returnPath, SSO_CONNECTED);
   // Someone new chooses how people here see them first, as with Memberful.
   if (user === "joined") return redirect(new URL(welcomePath(kept.returnPath), request.url).href, sessionCookie(request, token));
-  if (typeof user === "string") return back(user);
+  if (typeof user === "string") return back(user, connecting === null && user === "taken" ? member.emailAddress : null);
   return redirect(new URL(kept.returnPath, request.url).href, sessionCookie(request, token));
 }
 

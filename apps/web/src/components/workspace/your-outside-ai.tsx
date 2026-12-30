@@ -2,7 +2,7 @@ import { useState } from "react";
 import { MCP_PATH, type OutsideConnection } from "@ember/protocol/outside";
 import { useFlash } from "@/components/flash";
 import { useMounted } from "@/hooks/use-mounted";
-import { disconnectOutside, isSignedOut } from "@/lib/api";
+import { createPersonalToken, disconnectOutside, isSignedOut } from "@/lib/api";
 import { dateTimeLabel } from "@/lib/messages";
 import { BUTTON } from "./email-settings";
 
@@ -49,6 +49,26 @@ export function YourOutsideAi({ connections, onChanged, onFailed }: Props) {
   /** The connection being ended. */
   const [busy, setBusy] = useState<string | null>(null);
   const mounted = useMounted();
+  const [name, setName] = useState("");
+  const [write, setWrite] = useState(false);
+  const [privateRooms, setPrivateRooms] = useState(false);
+  const [token, setToken] = useState("");
+  const create = async () => {
+    setBusy("creating");
+    try {
+      const created = await createPersonalToken(name.trim(), write, privateRooms);
+      if (!mounted.current) return;
+      setName("");
+      setWrite(false);
+      setPrivateRooms(false);
+      setToken(created.token);
+      onChanged(created.connections);
+    } catch (error) {
+      if (mounted.current || isSignedOut(error)) onFailed(error);
+    } finally {
+      if (mounted.current) setBusy(null);
+    }
+  };
   const flash = useFlash();
 
   const disconnect = ({ id, name }: OutsideConnection) => {
@@ -57,6 +77,7 @@ export function YourOutsideAi({ connections, onChanged, onFailed }: Props) {
       ({ connections }) => {
         if (!mounted.current) return;
         setBusy(null);
+        setToken("");
         onChanged(connections);
         flash("notice", disconnectedNotice(name));
       },
@@ -82,6 +103,27 @@ export function YourOutsideAi({ connections, onChanged, onFailed }: Props) {
         aria-describedby="your-outside-ai-description"
         className="min-h-[42px] w-full min-w-0 rounded-[9px] border bg-background px-[0.8em] py-[0.5em]"
       />
+      <details onToggle={(event) => { if (!event.currentTarget.open) setToken(""); }}>
+        <summary className="cursor-pointer">Personal access tokens</summary>
+        <div className="mt-2 flex flex-col items-start gap-2">
+          <p>For MCP clients that use a bearer token. Each token expires in 30 days and can read the open rooms you belong to. Disconnect it below to revoke it sooner.</p>
+          {token ? (
+            <>
+              <label className="w-full">Copy this token now. You won’t see it again.
+                <input readOnly value={token} onFocus={(event) => event.target.select()} className="w-full rounded border p-2" />
+              </label>
+              <button type="button" className={BUTTON} onClick={() => setToken("")}>Done</button>
+            </>
+          ) : (
+            <>
+              <label>Token name <input value={name} onChange={(event) => setName(event.target.value)} maxLength={60} className="rounded border p-2" /></label>
+              <label><input type="checkbox" checked={write} onChange={(event) => setWrite(event.target.checked)} /> Send messages as me</label>
+              <label><input type="checkbox" checked={privateRooms} onChange={(event) => setPrivateRooms(event.target.checked)} /> Include direct messages and private rooms</label>
+              <button type="button" disabled={busy !== null || !name.trim()} className={BUTTON} onClick={() => void create()}>Create token</button>
+            </>
+          )}
+        </div>
+      </details>
       {connections.length === 0 ? (
         <p className="text-sm text-muted-foreground">{NOTHING_CONNECTED}</p>
       ) : (

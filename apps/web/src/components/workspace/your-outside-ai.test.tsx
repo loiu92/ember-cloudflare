@@ -97,3 +97,18 @@ describe("The AI apps section of your profile", () => {
     expect(screen.getByRole("button", { name: "Disconnect Claude" })).toBeEnabled();
   });
 });
+
+it("creates a personal token with read access and hides the one-time value on Done", async () => {
+  const requests = serve(() => Response.json({ token: "pat_test", connections: [CLAUDE] }));
+  const { user, onChanged } = show([]);
+  await user.click(screen.getByText("Personal access tokens"));
+  await user.type(screen.getByLabelText("Token name"), "Desktop");
+  expect(screen.getByLabelText("Send messages as me")).not.toBeChecked();
+  expect(screen.getByLabelText("Include direct messages and private rooms")).not.toBeChecked();
+  await user.click(screen.getByRole("button", { name: "Create token" }));
+  expect(await screen.findByDisplayValue("pat_test")).toBeVisible();
+  expect(requests).toEqual(["POST /api/users/me/outside"]);
+  expect(onChanged).toHaveBeenCalledWith([CLAUDE]);
+  await user.click(screen.getByRole("button", { name: "Done" }));
+  expect(screen.queryByDisplayValue("pat_test")).toBeNull();
+});
