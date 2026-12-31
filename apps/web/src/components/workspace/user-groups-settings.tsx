@@ -270,6 +270,7 @@ function GroupForm({ group, onSaved, onCancel, reloadDirectory, onFailed }: Grou
       <Field id="user-group-name" label="Name">
         <Input
           id="user-group-name"
+          disabled={saving}
           autoComplete="off"
           maxLength={MAX_GROUP_NAME_LENGTH}
           placeholder="Design, On call…"
@@ -279,7 +280,7 @@ function GroupForm({ group, onSaved, onCancel, reloadDirectory, onFailed }: Grou
         />
         <p className="text-[0.8em] text-muted-foreground max-md:text-[12px]">Shown to whoever mentions it, in lowercase letters.</p>
       </Field>
-      <fieldset className="flex flex-col gap-1">
+      <fieldset disabled={saving} className="flex flex-col gap-1">
         <legend className="mb-2 text-[0.8em] text-muted-foreground max-md:text-[12px]">Members, up to {MAX_GROUP_MEMBERS}</legend>
         {people.map((person) => (
           <label key={person.id} className="flex min-h-11 cursor-pointer items-center gap-[1ch] rounded-[8px] px-2 hover:bg-hover">

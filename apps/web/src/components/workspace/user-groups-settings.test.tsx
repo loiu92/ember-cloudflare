@@ -152,6 +152,35 @@ describe("User groups", () => {
     expect(within(card()).getByRole("list")).toHaveTextContent("design & code");
   });
 
+  it("locks the submitted name and members until a refused save returns", async () => {
+    let refuse!: () => void;
+    serve((method) => {
+      if (method === "PATCH") {
+        return new Promise<Response>((resolve) => {
+          refuse = () => resolve(Response.json({ error: "Name already taken." }, { status: 422 }));
+        });
+      }
+      return Response.json({ groups: [design] });
+    });
+    const { user } = showCard();
+    await user.click(await within(card()).findByRole("button", { name: "Edit design" }));
+    const name = within(card()).getByLabelText("Name");
+    const member = within(card()).getByRole("checkbox", { name: "Grace Hopper" });
+    await user.type(name, " team");
+    await user.click(member);
+    await user.click(within(card()).getByRole("button", { name: "Save changes" }));
+    expect(name).toBeDisabled();
+    expect(member).toBeDisabled();
+    expect(within(card()).getByRole("button", { name: "Cancel" })).toBeEnabled();
+
+    refuse();
+    expect(await within(card()).findByRole("alert")).toHaveTextContent("Name already taken.");
+    expect(name).toBeEnabled();
+    expect(name).toHaveValue("design team");
+    expect(member).toBeEnabled();
+    expect(member).toBeChecked();
+  });
+
   it("says why the server refused a name, keeping what's typed", async () => {
     serve((method) => {
       if (method === "POST") return Response.json({ error: "A group is already named that." }, { status: 422 });
