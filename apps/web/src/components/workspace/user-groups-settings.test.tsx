@@ -2,7 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DirectoryUser, UserId, UserGroup } from "@ember/protocol";
-import { DirectoryLoaded, DirectoryReloading, DirectoryStale, PeopleContext, type People } from "@/hooks/use-directory";
+import { DirectoryLoaded, DirectoryReloading, DirectoryStale, GroupsContext, PeopleContext, type People } from "@/hooks/use-directory";
 import { ApiError } from "@/lib/api";
 import { CONFIRM_DELETE, GROUPS_EXPLAINED, UserGroups } from "./user-groups-settings";
 
@@ -80,6 +80,54 @@ describe("User groups", () => {
     // The people directory loads again, which reads the groups a mention shows and names by.
     expect(reloadDirectory).toHaveBeenCalledOnce();
     expect(within(card()).queryByRole("button", { name: "Create group" })).toBeNull();
+  });
+
+  it("uses refreshed membership for a rename and keeps explicit choices across later refreshes", async () => {
+    let sent: unknown;
+    serve((method, _path, body) => {
+      if (method === "PATCH") {
+        sent = body;
+        return Response.json({ group: { ...design, name: "studio", memberIds: [grace.id] } });
+      }
+      return Response.json({ groups: [design] });
+    });
+    const callbacks = { onSaved: vi.fn(), reloadDirectory: vi.fn(), onFailed: vi.fn() };
+    const page = (groups: UserGroup[], reloading = false) => (
+      <PeopleContext value={people}>
+        <DirectoryLoaded value={true}>
+          <GroupsContext value={new Map(groups.map((group) => [group.id, group]))}>
+            <DirectoryReloading value={reloading}>
+              <UserGroups {...callbacks} />
+            </DirectoryReloading>
+          </GroupsContext>
+        </DirectoryLoaded>
+      </PeopleContext>
+    );
+    const user = userEvent.setup();
+    const { rerender } = render(page([design]));
+    await screen.findByRole("button", { name: "Edit design" });
+    rerender(page([{ ...design, memberIds: [grace.id] }]));
+    await user.click(screen.getByRole("button", { name: "Edit design" }));
+    expect(screen.getByRole("checkbox", { name: "Grace Hopper" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Ada Lovelace" })).not.toBeChecked();
+    await user.clear(screen.getByLabelText("Name"));
+    await user.type(screen.getByLabelText("Name"), "studio");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(sent).toEqual({ name: "studio", memberIds: [grace.id] });
+
+    await user.click(await screen.findByRole("button", { name: "Edit studio" }));
+    await user.click(screen.getByRole("checkbox", { name: "Ada Lovelace" }));
+    rerender(page([{ ...design, name: "art", memberIds: [] }]));
+    expect(screen.getByRole("checkbox", { name: "Ada Lovelace" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "Grace Hopper" })).not.toBeChecked();
+    expect(screen.getByLabelText("Name")).toHaveValue("art");
+    rerender(page([{ ...design, name: "art", memberIds: [] }], true));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    rerender(page([{ ...design, name: "art", memberIds: [grace.id] }]));
+    await vi.waitFor(() => expect(sent).toEqual({ name: "art", memberIds: [grace.id, ada.id] }));
+    rerender(page([]));
+    expect(screen.queryByLabelText("Name")).toBeNull();
+    expect(within(card()).getByRole("list")).toBeEmptyDOMElement();
   });
 
   it("changes a group's name and members, sending what's checked", async () => {

@@ -2,7 +2,7 @@ import { useContext, useEffect, useEffectEvent, useRef, useState, type FormEvent
 import { MAX_GROUP_MEMBERS, MAX_GROUP_NAME_LENGTH, type GroupId, type UserGroup, type UserId } from "@ember/protocol";
 import { FIELD_INPUT, Field } from "@/components/field";
 import { EditPencil, Minus, Plus } from "@/components/icons/iconoir";
-import { DirectoryLoaded, DirectoryReloading, DirectoryStale, PeopleContext } from "@/hooks/use-directory";
+import { DirectoryLoaded, DirectoryReloading, DirectoryStale, GroupsContext, PeopleContext } from "@/hooks/use-directory";
 import { useMounted } from "@/hooks/use-mounted";
 import { ApiError, changeUserGroup, createUserGroup, deleteUserGroup, fetchUserGroups, isSignedOut } from "@/lib/api";
 import { byName } from "@/lib/people";
@@ -35,40 +35,46 @@ interface Props {
   onFailed: (error: unknown) => void;
 }
 
-/**
- * The server's list as it answered, with what changed while the request was out kept as it now stands:
- * a group saved meanwhile stays, one deleted meanwhile stays gone.
- */
-const mergeListed = (current: UserGroup[], fetched: UserGroup[]): UserGroup[] => {
-  const byId = new Map(current.map((group) => [group.id, group] as const));
-  const fetchedIds = new Set(fetched.map((group) => group.id));
-  return [...fetched.filter((group) => byId.has(group.id)).map((group) => byId.get(group.id)!), ...current.filter((group) => !fetchedIds.has(group.id))];
-};
-
 /** The User groups card: New group, then the groups, by name, each with how many it stands for and its buttons. */
 export function UserGroups({ onSaved, reloadDirectory, onFailed }: Props) {
+  const directoryGroups = useContext(GroupsContext);
+  const [listedDirectory, setListedDirectory] = useState(directoryGroups);
+  const failed = useEffectEvent(onFailed);
+  const currentDirectory = useEffectEvent(() => directoryGroups);
   const [groups, setGroups] = useState<UserGroup[] | null>(null);
   // The group whose form is open, or "new" for one it's making, or null while the card lists only.
   const [editing, setEditing] = useState<GroupId | "new" | null>(null);
   // The groups deleted since the card mounted, so a save that answers after its delete doesn't bring it back.
   const removed = useRef(new Set<GroupId>());
 
+  // Reconcile before rendering the form. A save waiting for this reload may run in its first effect.
+  if (listedDirectory !== directoryGroups) {
+    setListedDirectory(directoryGroups);
+    setGroups(byName([...directoryGroups.values()]));
+    if (editing && editing !== "new" && !directoryGroups.has(editing)) setEditing(null);
+  }
+
   useEffect(() => {
     let stopped = false;
     fetchUserGroups().then(
       (fetched) => {
-        if (stopped) return;
+        if (stopped || currentDirectory() !== directoryGroups) return;
         // A group saved or deleted while this first list was loading stands as it now does, so it
         // doesn't disappear under, or come back with, the older copy this answer replaces.
-        setGroups((current) => (current === null ? fetched : mergeListed(current, fetched)));
+        const deleted = new Set(removed.current);
+        setGroups((current) => {
+          const merged = new Map(fetched.filter(({ id }) => !deleted.has(id)).map((group) => [group.id, group]));
+          for (const group of current ?? []) merged.set(group.id, group);
+          return byName([...merged.values()]);
+        });
       },
       (error: unknown) => {
         // A card gone before its groups load only reports a session that's ended, which goes to sign in.
-        if (!stopped || isSignedOut(error)) onFailed(error);
+        if (!stopped || isSignedOut(error)) failed(error);
       },
     );
     return () => void (stopped = true);
-  }, [onFailed]);
+  }, []);
 
   /** Shows `group` as the server answers it, and says the change saved; the form whose save it was closes itself. */
   const saved = (group: UserGroup) => {
@@ -182,8 +188,15 @@ function GroupForm({ group, onSaved, onCancel, reloadDirectory, onFailed }: Grou
   const reloading = useContext(DirectoryReloading);
   const mounted = useMounted();
   const people = byName([...directory.values()].filter((person) => person.status === "active" && person.role !== "bot"));
-  const [name, setName] = useState(group?.name ?? "");
-  const [members, setMembers] = useState<ReadonlySet<UserId>>(() => new Set(group?.memberIds ?? []));
+  // Keep only explicit edits locally. A refresh can change any untouched field while the form is open.
+  const [editedName, setName] = useState<string>();
+  const name = editedName ?? group?.name ?? "";
+  const [choices, setChoices] = useState(new Map<UserId, boolean>());
+  const members = new Set(group?.memberIds);
+  for (const [id, checked] of choices) {
+    if (checked) members.add(id);
+    else members.delete(id);
+  }
   const [saving, setSaving] = useState(false);
   // A save the directory has yet to settle come under, which waits for a load that comes.
   const [waiting, setWaiting] = useState(false);
@@ -193,34 +206,10 @@ function GroupForm({ group, onSaved, onCancel, reloadDirectory, onFailed }: Grou
   const sawLoad = useRef(false);
   const [refused, setRefused] = useState<string | null>(null);
 
-  // A group keeps the id of a member the directory lists gone, whom the checkboxes offer no line to
-  // uncheck: once the directory has loaded and any load of it since has settled and come, let them
-  // go, so a save keeps only who's checked, and can't be refused for the one it would otherwise send
-  // back unseen. A load still under way may have a member back whom this listing doesn't, as one
-  // another administrator has just added is, and one that has failed leaves the directory as it was
-  // before it, which may list gone a member who's here: the letting go waits for either to be
-  // answered, rather than let a member go for such a listing alone.
-  useEffect(() => {
-    if (!loaded || stale || reloading) return;
-    setMembers((members) => {
-      const next = [...members].filter((id) => directory.get(id)?.status === "active");
-      return next.length === members.size ? members : new Set(next);
-    });
-  }, [loaded, stale, reloading, directory]);
-
   const toggle = (userId: UserId, checked: boolean) =>
-    setMembers((members) => {
-      const next = new Set(members);
-      if (checked) next.add(userId);
-      else next.delete(userId);
-      return next;
-    });
+    setChoices((current) => new Map(current).set(userId, checked));
 
-  // Sends the name and the members, which are the ones checked of those the directory lists active
-  // once it has come — as the letting go above has made of them, and as this does besides for the
-  // save it ran for as it went, whose letting go has yet to render — and shows what the server
-  // refused them with. Before it has come, the members go as the group has them, whom no checkbox
-  // has let go of.
+  // Filter inactive members only once the directory has settled, using the latest list.
   const send = useEffectEvent(() => {
     const memberIds = loaded ? [...members].filter((id) => directory.get(id)?.status === "active") : [...members];
     const change = group ? changeUserGroup(group.id, { name, memberIds }) : createUserGroup({ name, memberIds });
