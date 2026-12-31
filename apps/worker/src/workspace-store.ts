@@ -5683,10 +5683,22 @@ export class WorkspaceStore {
     return rows.map((row) => row.user_id);
   }
 
+  /** Open sign-in guests have no stay. For a room stay both people must still be in that room. */
+  async guestCanSee(viewerId: UserId, personId: UserId): Promise<boolean> {
+    const blocked = await this.db.all(
+      `SELECT 1 FROM guest_stays WHERE user_id = ?1 AND (
+         NOT EXISTS (SELECT 1 FROM memberships WHERE room_id = guest_stays.room_id AND user_id = ?1)
+         OR NOT EXISTS (SELECT 1 FROM memberships WHERE room_id = guest_stays.room_id AND user_id = ?2))`,
+      viewerId,
+      personId,
+    );
+    return blocked.length === 0;
+  }
+
   /**
    * The guests of one room a listing of `userId` may not reach, as announcing them holds it from them:
    * whose stay has passed already, whose tab the outbox closes though they may be reading still, and
-   * whose live stay holds them to a room that doesn't have `userId` in it, since what happens outside
+   * whose room no longer includes both them and `userId`, since what happens outside
    * a guest's room is none of theirs to hear, names of people included.
    */
   async stayGuestsBeyond(userId: UserId, now: number): Promise<UserId[]> {
@@ -5702,6 +5714,7 @@ export class WorkspaceStore {
        FROM guest_stays JOIN users ON users.id = guest_stays.user_id CROSS JOIN json_each(?1) AS listed
        WHERE users.status = ${ACTIVE} AND guest_stays.user_id <> listed.value
          AND (guest_stays.until_at <= ?2
+           OR NOT EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = guest_stays.room_id AND memberships.user_id = guest_stays.user_id)
            OR NOT EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = guest_stays.room_id AND memberships.user_id = listed.value))`,
       JSON.stringify([...beyond.keys()]),
       now,
@@ -5785,11 +5798,14 @@ export class WorkspaceStore {
   }
 
   /** The active people in room `roomId`, as the people directory lists them, for the directory of a guest of one room. */
-  async roomPeople(roomId: RoomId): Promise<DirectoryEntry[]> {
+  async roomPeople(roomId: RoomId, viewerId: UserId): Promise<DirectoryEntry[]> {
     const rows = await this.db.all<DirectoryRow>(
       `SELECT ${DIRECTORY_COLUMNS} FROM memberships JOIN users ON users.id = memberships.user_id
-       WHERE memberships.room_id = ? AND users.status = ${ACTIVE} ORDER BY lower(users.name), users.id`,
+       WHERE memberships.room_id = ?1 AND users.status = ${ACTIVE}
+         AND EXISTS (SELECT 1 FROM memberships WHERE room_id = ?1 AND user_id = ?2)
+       ORDER BY lower(users.name), users.id`,
       roomId,
+      viewerId,
     );
     return rows.map(directoryEntry);
   }

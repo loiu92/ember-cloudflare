@@ -425,6 +425,29 @@ describe("One room, and nothing else", () => {
     expect(await opened(made.id, guest)).toBe(CloseCode.NotFound);
   });
 
+  it("stops directory reads and profile updates while a guest is outside their room", async () => {
+    const tab = await openWorkspaceSocket(guest);
+    const headers = { Cookie: guest.cookie };
+    const { avatarUrl } = (await listedAs(guest, host.user.id))!;
+    const changeMembers = (memberIds: string[]) =>
+      api(`/api/rooms/${room}`, { method: "PATCH", headers: { Cookie: host.cookie }, body: JSON.stringify({ kind: "closed", memberIds }) });
+    expect((await changeMembers([host.user.id])).status).toBe(200);
+    expect(await tab.next()).toMatchObject({ type: "room.gone", roomId: room });
+    expect(await directoryOf(guest)).toEqual([]);
+    expect((await api(`/api/users/${host.user.id}`, { headers })).status).toBe(404);
+    expect((await api(avatarUrl, { headers })).status).toBe(404);
+    expect((await api("/api/autocompletable/users?query=Ada", { headers })).status).toBe(404);
+
+    const renamed = await api("/api/users/me/profile", { method: "PATCH", headers: { Cookie: host.cookie }, body: JSON.stringify({ name: "Ada King" }) });
+    expect(renamed.status).toBe(200);
+    expect(await tab.answers()).toBe(true);
+
+    expect((await changeMembers([host.user.id, guest.user.id])).status).toBe(200);
+    expect(await tab.next()).toMatchObject({ type: "room.saved" });
+    expect((await listedAs(guest, host.user.id))?.name).toBe("Ada King");
+    expect((await api(avatarUrl, { headers })).status).toBe(200);
+  });
+
   it("comes back into their room once its settings have them again, and into no other", async () => {
     const tab = await openWorkspaceSocket(guest);
 

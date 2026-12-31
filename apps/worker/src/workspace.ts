@@ -5051,8 +5051,8 @@ export class Workspace extends DurableObject<Env> {
   async mentionable(credentials: Credentials, roomId: RoomId | null, query: string, special = false): Promise<Mentionable | "not found" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
-    if (roomId !== null && !(await this.store.isMember(roomId, user.id))) return "not found";
     if (roomId === null) roomId = (await this.stayOf(user.id))?.roomId ?? null;
+    if (roomId !== null && !(await this.store.isMember(roomId, user.id))) return "not found";
     const [people, notifying] = await Promise.all([this.store.mentionable(query, roomId, user.id), special && roomId !== null ? this.store.notifyingMentions(roomId, user.id) : []]);
     return { people, specialMentions: notifying.filter((mention) => mention.startsWith(query.toLowerCase())) };
   }
@@ -5083,7 +5083,7 @@ export class Workspace extends DurableObject<Env> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     const stay = await this.stayOf(user.id);
-    return stay ? this.store.roomPeople(stay.roomId) : this.store.directory(user.id);
+    return stay ? this.store.roomPeople(stay.roomId, user.id) : this.store.directory(user.id);
   }
 
   /**
@@ -5095,8 +5095,7 @@ export class Workspace extends DurableObject<Env> {
   async person(credentials: Credentials, userId: UserId): Promise<ShownPerson | "not found" | null> {
     const session = await this.session(credentials);
     if (!session) return null;
-    const stay = await this.stayOf(session.user.id);
-    if (stay && !(await this.store.isMember(stay.roomId, userId))) return "not found";
+    if (session.guest && !(await this.store.guestCanSee(session.user.id, userId))) return "not found";
     const [person, administrator] = await Promise.all([this.store.personWithProfile(userId), this.store.isAdministrator(session.user.id)]);
     if (!person || (person.keptFor === "admin-dms" && !administrator)) return "not found";
     const agent = person.agent ? await this.store.agentProfile(userId) : null;
@@ -5114,10 +5113,11 @@ export class Workspace extends DurableObject<Env> {
    * they aren't one, or null without a valid session.
    */
   async avatarOwner(credentials: Credentials, userId: UserId): Promise<AvatarOwner | "not found" | null> {
-    const user = await this.authenticate(credentials);
-    if (!user) return null;
+    const session = await this.session(credentials);
+    if (!session) return null;
+    if (session.guest && !(await this.store.guestCanSee(session.user.id, userId))) return "not found";
     const owner = await this.store.avatarOwner(userId);
-    if (!owner || (owner.keptFor === "admin-dms" && !(await this.store.isAdministrator(user.id)))) return "not found";
+    if (!owner || (owner.keptFor === "admin-dms" && !(await this.store.isAdministrator(session.user.id)))) return "not found";
     return owner;
   }
 
