@@ -761,6 +761,7 @@ export function Composer({
     setSaved(readSavedDrafts(key));
     const left = readDraft(key) ?? null;
     if (left === kept.current) return;
+    pendingLookup.current = null;
     kept.current = left;
     wasBlank.current = left === null;
     setBlank(left === null);
@@ -987,6 +988,8 @@ export function Composer({
       keepSaved(drafts);
       return setNotSaved(true);
     }
+    // Only a successful swap retires the submission that belonged to the previous draft.
+    pendingLookup.current = null;
     written.replace(opened.body);
     linkPreviews.dropped();
   };

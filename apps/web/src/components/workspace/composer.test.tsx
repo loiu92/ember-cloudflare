@@ -1673,6 +1673,27 @@ describe("Manage drafts", () => {
     expect(screen.getByRole("menuitem", { name: "Save as draft" })).toHaveAttribute("aria-disabled", "true");
   });
 
+  it.each(["unfinished", "/deploy production"])("does not submit a saved draft opened during a lookup: %s", async (draft) => {
+    keepAside(`<p>${draft}</p>`);
+    const onCommand = vi.fn<CommandRunner>(async () => true);
+    const { input, user, onSend, onRunCommand } = await showComposer({ servedCommands: [DEPLOY_COMMAND], onCommand });
+    let answer!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => (answer = resolve));
+    const lookup = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response);
+    await user.type(input, "/deploy one");
+    await user.keyboard("{Enter}");
+    expect(lookup).toHaveBeenCalledOnce();
+    await user.click(manageDrafts()!);
+    await user.click(screen.getByRole("menuitemradio", { name: draft }));
+    expect(input).toHaveValue(draft);
+
+    await act(async () => answer(Response.json({ commands: [DEPLOY_COMMAND], subscriptions: [] } satisfies Commands)));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onRunCommand).not.toHaveBeenCalled();
+    expect(input).toHaveValue(draft);
+    expect(putAside()).toEqual(["<p>/deploy one</p>"]);
+  });
+
   it("opens a draft put aside in the composer, putting what's written aside in its place, newest first", async () => {
     keepAside("<p>Newer</p>", "<p>Older</p>");
     const { input, user } = await showComposer();
