@@ -277,10 +277,10 @@ describe("Slack Web API editing", () => {
     const { bot, general } = await withBot();
     const posted = (await (await send("chat.postMessage", bot.key, { channel: general, text: "Deploying", attachments: [{ title: "web" }] })).json()) as { ts?: string };
     const updated = await send("chat.update", bot.key, { channel: general, ts: posted.ts, text: "Deployed to *production*" });
-    expect(await envelopeOf(updated)).toEqual([200, { ok: true, channel: general, ts: posted.ts, text: "Deployed to production", message: expect.objectContaining({ text: "Deployed to production" }) }]);
-    expect(await historyOf(bot.key, general)).toMatchObject({ ok: true, messages: [{ text: "Deployed to production" }] });
+    expect(await envelopeOf(updated)).toEqual([200, { ok: true, channel: general, ts: posted.ts, text: "Deployed to production\nweb", message: expect.objectContaining({ text: "Deployed to production\nweb" }) }]);
+    expect(await historyOf(bot.key, general)).toMatchObject({ ok: true, messages: [{ text: "Deployed to production\nweb" }] });
 
-    const blocks = await send("chat.update", bot.key, { channel: general, ts: posted.ts, blocks: [{ type: "section", text: { type: "mrkdwn", text: "*Rolled* back" } }] });
+    const blocks = await send("chat.update", bot.key, { channel: general, ts: posted.ts, attachments: [], blocks: [{ type: "section", text: { type: "mrkdwn", text: "*Rolled* back" } }] });
     expect(await envelopeOf(blocks)).toEqual([200, { ok: true, channel: general, ts: posted.ts, text: "Rolled back", message: expect.objectContaining({ text: "Rolled back" }) }]);
     expect(await historyOf(bot.key, general)).toMatchObject({ ok: true, messages: [{ text: "Rolled back" }] });
     const cards = (await roomSql(general, "SELECT cards FROM messages WHERE id = ?", posted.ts!)) as Array<{ cards: string | null }>;
@@ -386,6 +386,31 @@ describe("Slack Web API reading", () => {
     const posted = (await (await send("conversations.list", bot.key, {})).json()) as { channels?: Array<{ id: RoomId }> };
     expect((posted.channels ?? []).map(({ id }) => id)).not.toContain(dm);
     expect(await envelopeOf(await send("conversations.list", `${bot.id}-wrongwrongxx`))).toEqual([200, { ok: false, error: "invalid_auth" }]);
+  });
+
+  it("continues history after the bot deletes the last message on the previous page", async () => {
+    const { bot, general, random } = await withBot();
+    for (const text of ["Older", "Boundary"]) await send("chat.postMessage", bot.key, { channel: general, text });
+    const first = await historyOf(bot.key, general, { limit: "1" });
+    const ts = first.messages![0]!.ts;
+    const deleted = await send("chat.delete", bot.key, { channel: general, ts });
+    expect(await deleted.json()).toMatchObject({ ok: true });
+    expect(await roomSql(general, "SELECT id FROM messages WHERE id = ?", ts)).toEqual([]);
+    const cursor = first.response_metadata!.next_cursor;
+    expect(await historyOf(bot.key, random, { cursor })).toEqual({ ok: false, error: "invalid_cursor" });
+    expect(await historyOf(bot.key, general, { latest: ts })).toEqual({ ok: false, error: "invalid_ts_latest" });
+    const next = await historyOf(bot.key, general, { cursor });
+    expect(next).toMatchObject({ ok: true, messages: [{ text: "Older" }], has_more: false });
+  });
+
+  it("recognizes channel mentions on posts and retains them on edits", async () => {
+    const { administrator, bot, general } = await withBot();
+    const inRoom = await connect(general, administrator);
+    await send("chat.postMessage", bot.key, { channel: general, text: "<!channel> Deploying" });
+    const { message } = await inRoom.next("message.created");
+    expect(message.notifies).toBe("channel");
+    await send("chat.update", bot.key, { channel: general, ts: message.id, text: "<!channel> Deployed" });
+    expect((await inRoom.next("message.updated")).message.notifies).toBe("channel");
   });
 
   it("continues history past 200 messages by latest or cursor without replaying the boundary", async () => {

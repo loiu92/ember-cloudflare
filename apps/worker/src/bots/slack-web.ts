@@ -168,7 +168,7 @@ async function postMessage(env: Env, request: Request): Promise<Response> {
   const thread = textOf(fields.thread_ts);
   // A bot with a webhook has somewhere for a card's clicks to go, so its buttons that act stay, as its
   // webhook's payloads keep them.
-  const message = slackMessage(fields, inChannel.access.takesClicks);
+  const message = slackMessage(fields, inChannel.access.takesClicks, true);
   if (typeof message === "string") return refused(message);
   const created = await env.CHAT_ROOM.getByName(inChannel.roomId).createBotMessage(inChannel.roomId, inChannel.access, message.markup, message.cards, present(thread));
   if (!created) return refused(thread === "" ? "channel_not_found" : "message_not_found");
@@ -188,9 +188,9 @@ async function chatUpdate(env: Env, request: Request): Promise<Response> {
   if (ts === "") return refused("message_not_found");
   // As `chat.postMessage` keeps them: an update without the bot's webhook would take the acting buttons
   // the message's card has.
-  const message = slackMessage(fields, inChannel.access.takesClicks);
+  const message = slackMessage(fields, inChannel.access.takesClicks, true);
   if (typeof message === "string") return refused(message);
-  const edited = await env.CHAT_ROOM.getByName(inChannel.roomId).editBotMessage(inChannel.roomId, inChannel.access, ts, message.markup, message.cards);
+  const edited = await env.CHAT_ROOM.getByName(inChannel.roomId).editBotMessage(inChannel.roomId, inChannel.access, ts, message.markup, message.cards, fields.attachments === undefined);
   if (edited === NOT_FOUND) return refused("message_not_found");
   if (edited === FORBIDDEN) return refused("cant_update_message");
   if (typeof edited === "string") return refused(whyNothingKept(edited));
@@ -233,14 +233,16 @@ async function conversationsHistory(env: Env, request: Request): Promise<Respons
   const cursor = fields.cursor;
   if (cursor !== undefined && typeof cursor !== "string") return refused("invalid_cursor");
   if (!cursor && fields.latest !== undefined && typeof fields.latest !== "string") return refused("invalid_ts_latest");
-  const before = cursor || textOf(fields.latest);
-  const history = await historyIn(env, inChannel.roomId, limitOf(fields.limit), before);
+  const prefix = inChannel.roomId + ":";
+  const before = cursor ? cursor.slice(prefix.length) : textOf(fields.latest);
+  if (cursor && (!cursor.startsWith(prefix) || !/^[a-zA-Z0-9_-]{1,128}$/.test(before))) return refused("invalid_cursor");
+  const history = await historyIn(env, inChannel.roomId, limitOf(fields.limit), before, Boolean(cursor));
   if (history === null) return refused(cursor ? "invalid_cursor" : before ? "invalid_ts_latest" : "channel_not_found");
   return answered({
     channel: inChannel.roomId,
     messages: history.messages.map(messageJson),
     has_more: history.next !== undefined,
-    ...(history.next !== undefined && { response_metadata: { next_cursor: history.next } }),
+    ...(history.next !== undefined && { response_metadata: { next_cursor: prefix + history.next } }),
   });
 }
 
@@ -261,17 +263,20 @@ const HISTORY_PAGES = 5;
  * without the room's count, which Slack's history has nowhere to put and which, on D1, reads a row
  * for every message the room has.
  */
-async function historyIn(env: Env, roomId: RoomId, limit: number, before: string): Promise<{ messages: Message[]; next: string | undefined } | null> {
+async function historyIn(env: Env, roomId: RoomId, limit: number, before: string, continuing: boolean): Promise<{ messages: Message[]; next: string | undefined } | null> {
   const room = env.CHAT_ROOM.getByName(roomId);
-  const first = await room.outsidePage(roomId, before ? { before } : {});
+  // Only a continuation uses the ordering key directly. A caller-supplied latest must still exist.
+  const first = continuing
+    ? await room.historyBefore(roomId, before)
+    : await room.outsidePage(roomId, before ? { before } : {});
   if (first === null) return null;
   const collected = first.messages.filter(({ deleted }) => deleted !== true);
-  // The room pages from a deleted message all the same, so the cursor is the page's first, kept or not.
+  // Advance past deleted rows, even if a page has no visible messages.
   let oldest = first.messages[0]?.id;
   let hasMore = first.hasMore;
   for (let pages = 1; pages < HISTORY_PAGES && hasMore && collected.length < limit && oldest !== undefined; pages++) {
-    const older = await room.outsidePage(roomId, { before: oldest });
-    if (!older || older.messages.length === 0) break;
+    const older = await room.historyBefore(roomId, oldest);
+    if (older.messages.length === 0) break;
     collected.unshift(...older.messages.filter(({ deleted }) => deleted !== true));
     oldest = older.messages[0]!.id;
     hasMore = older.hasMore;

@@ -1032,6 +1032,11 @@ export class ChatRoom extends DurableObject<Env> {
     return this.serially(() => this.storeFor(roomId).pageAt(cursor, HISTORY_PAGE_SIZE));
   }
 
+  /** Resume an ordered scan even if the message at its exclusive boundary has since been removed. */
+  async historyBefore(roomId: RoomId, before: string): Promise<{ messages: Message[]; hasMore: boolean }> {
+    return this.serially(() => this.storeFor(roomId).page(HISTORY_PAGE_SIZE, before));
+  }
+
   /**
    * The thread of the message `parentId` names, for a bot or an AI app reading the room: the message and
    * its newest replies, oldest first, or null when the room has no such message or it's a reply, which
@@ -1050,14 +1055,16 @@ export class ChatRoom extends DurableObject<Env> {
    * turns the bot away, as `createBotMessage` does, or has no such message, `FORBIDDEN` when it's someone
    * else's, then why the room keeps nothing of `markup` and `cards`.
    */
-  async editBotMessage(roomId: RoomId, { bot, authorizedAt }: BotAccess, messageId: string, markup: string, cards: Card[] = []): Promise<Message | string> {
+  async editBotMessage(roomId: RoomId, { bot, authorizedAt }: BotAccess, messageId: string, markup: string, cards: Card[] = [], retainAttachments = false): Promise<Message | string> {
     return this.serially(async () => {
       const now = new Date().toISOString();
       if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return NOT_FOUND;
       const store = this.storeFor(roomId);
       const message = await this.botsOwn(store, bot, messageId);
       if (typeof message === "string") return message;
-      const body = await this.prepareWithCards(markup, cards);
+      // Read retained attachments in the same serialized edit as the replacement text.
+      const retained = retainAttachments ? message.cards?.filter((card) => card.source === "attachment") : undefined;
+      const body = await this.prepareWithCards(markup, retained ? [...cards, ...retained] : cards);
       return typeof body === "string" ? body : this.edit(store, message, body, now);
     });
   }
