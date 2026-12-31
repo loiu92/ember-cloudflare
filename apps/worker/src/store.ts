@@ -349,6 +349,7 @@ const SELECT_MESSAGES = `SELECT messages.*, (
 // replies sent only to threads are never read.
 export const NEWEST_MESSAGES = `${SELECT_MESSAGES} WHERE room_id = ? AND in_room = 1 ORDER BY id DESC LIMIT ?`;
 export const MESSAGES_BEFORE = `${SELECT_MESSAGES} WHERE room_id = ? AND in_room = 1 AND id < ? ORDER BY id DESC LIMIT ?`;
+const MESSAGES_THROUGH = `${SELECT_MESSAGES} WHERE room_id = ? AND in_room = 1 AND id <= ? ORDER BY id DESC LIMIT ?`;
 export const MESSAGES_AFTER = `${SELECT_MESSAGES} WHERE room_id = ? AND in_room = 1 AND id > ? ORDER BY id LIMIT ?`;
 
 /** How many messages the room's timeline shows, which reads every one. */
@@ -511,9 +512,9 @@ export class MessageStore {
     return toMessages(rows, this.sign);
   }
 
-  /** The newest `limit` messages older than `before` (or the newest overall), oldest first. */
-  async page(limit: number, before?: string): Promise<Page> {
-    if (before !== undefined) return this.toPage(await this.db.all<MessageRow>(MESSAGES_BEFORE, this.roomId, before, limit + 1), limit);
+  /** The newest `limit` messages before the boundary (including it when requested), or the newest overall, oldest first. */
+  async page(limit: number, before?: string, inclusive = false): Promise<Page> {
+    if (before !== undefined) return this.toPage(await this.db.all<MessageRow>(inclusive ? MESSAGES_THROUGH : MESSAGES_BEFORE, this.roomId, before, limit + 1), limit);
     const kept = this.newest.get(limit);
     if (kept) return kept;
     const changes = this.changes;

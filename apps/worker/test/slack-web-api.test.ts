@@ -273,6 +273,20 @@ describe("Slack Web API posting", () => {
 });
 
 describe("Slack Web API editing", () => {
+  it("allows clearing text only when the retained attachments still show something", async () => {
+    const { bot, general: channel } = await withBot();
+    const posted = await send("chat.postMessage", bot.key, { channel, text: "Deploy", attachments: [{ title: "Queued" }] });
+    const { ts } = await posted.json() as { ts: string };
+    const cleared = await send("chat.update", bot.key, { channel, ts, text: "" });
+    expect(await cleared.json()).toMatchObject({ ok: true, text: "Queued" });
+    const empty = await send("chat.update", bot.key, { channel, ts, text: "", attachments: [] });
+    expect(await empty.json()).toEqual({ ok: false, error: "no_text" });
+    const plain = await send("chat.postMessage", bot.key, { channel, text: "Plain" });
+    const plainTs = (await plain.json() as { ts: string }).ts;
+    expect(await (await send("chat.update", bot.key, { channel, ts: plainTs, text: "" })).json()).toEqual({ ok: false, error: "no_text" });
+    expect(await historyOf(bot.key, channel)).toMatchObject({ messages: [{ text: "Plain" }, { text: "Queued" }] });
+  });
+
   it("retains blocks when replacing or clearing only attachments", async () => {
     const { bot, general: channel } = await withBot();
     const blocks = [{ type: "section", text: { type: "mrkdwn", text: "*Deploy*" } }];
@@ -398,6 +412,24 @@ describe("Slack Web API reading", () => {
     const posted = (await (await send("conversations.list", bot.key, {})).json()) as { channels?: Array<{ id: RoomId }> };
     expect((posted.channels ?? []).map(({ id }) => id)).not.toContain(dm);
     expect(await envelopeOf(await send("conversations.list", `${bot.id}-wrongwrongxx`))).toEqual([200, { ok: false, error: "invalid_auth" }]);
+  });
+
+  it("includes requested history endpoints without replaying a cursor boundary", async () => {
+    const { bot, general: channel } = await withBot();
+    for (const text of ["Old", "Lower", "Upper", "New"]) await send("chat.postMessage", bot.key, { channel, text });
+    const all = (await historyOf(bot.key, channel)).messages!;
+    const latest = all[1]!.ts;
+    const oldest = all[2]!.ts;
+    const first = await historyOf(bot.key, channel, { latest, oldest, inclusive: "true", limit: "1" });
+    expect(first).toMatchObject({ messages: [all[1]], has_more: true });
+    const cursor = first.response_metadata!.next_cursor;
+    const continuations: Record<string, string>[] = [{ cursor }, { cursor, oldest, latest, inclusive: "true" }];
+    for (const options of continuations) {
+      expect(await historyOf(bot.key, channel, options)).toMatchObject({ messages: [all[2]], has_more: false });
+    }
+    expect(await historyOf(bot.key, channel, { latest, oldest, inclusive: "false" })).toMatchObject({ messages: [], has_more: false });
+    const single = await send("conversations.history", bot.key, { channel, oldest: all[0]!.ts, inclusive: true });
+    expect(await single.json()).toMatchObject({ messages: [all[0]], has_more: false });
   });
 
   it("stops history and its pagination at the exclusive oldest timestamp", async () => {

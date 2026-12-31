@@ -192,7 +192,9 @@ async function chatUpdate(env: Env, request: Request): Promise<Response> {
   const clearAttachments = attachmentsOnly && (Array.isArray(fields.attachments)
     ? fields.attachments.length === 0
     : typeof fields.attachments === "string" && /^\s*\[\s*\]\s*$/.test(fields.attachments));
-  const message = clearAttachments ? { markup: "", cards: [] } : slackMessage(fields, inChannel.access.takesClicks, true);
+  // An explicit clear may leave a nonempty message. The room validates it after merging retained cards.
+  const clearText = fields.text === "" && fields.blocks === undefined && fields.attachments === undefined;
+  const message = clearAttachments || clearText ? { markup: "", cards: [] } : slackMessage(fields, inChannel.access.takesClicks, true);
   if (typeof message === "string") return refused(message);
   const edited = await env.CHAT_ROOM.getByName(inChannel.roomId).editBotMessage(
     inChannel.roomId, inChannel.access, ts, message.markup, message.cards,
@@ -236,7 +238,7 @@ async function conversationsHistory(env: Env, request: Request): Promise<Respons
   const inChannel = await botChannelIn(env, key, fields);
   if (inChannel instanceof Response) return inChannel;
   // A cursor continues a bounded scan, even when the last page contained only deleted messages.
-  // Otherwise, latest is the exclusive ts of the oldest message the caller already has.
+  // Only explicit timestamp bounds can be inclusive. A cursor always resumes before its last row.
   const cursor = fields.cursor;
   if (cursor !== undefined && typeof cursor !== "string") return refused("invalid_cursor");
   if (!cursor && fields.latest !== undefined && typeof fields.latest !== "string") return refused("invalid_ts_latest");
@@ -244,18 +246,21 @@ async function conversationsHistory(env: Env, request: Request): Promise<Respons
   if (fields.oldest !== undefined && (typeof fields.oldest !== "string" || !validId.test(fields.oldest))) return refused("invalid_ts_oldest");
   const prefix = inChannel.roomId + ":";
   // Carry the lower bound with the cursor for callers that only send next_cursor on later pages.
-  const [boundary, savedLower, extra] = cursor ? cursor.slice(prefix.length).split(":") : [];
+  const [boundary, savedLower, mode, extra] = cursor ? cursor.slice(prefix.length).split(":") : [];
   if (cursor && (!cursor.startsWith(prefix) || !boundary || !validId.test(boundary) || extra !== undefined ||
+    (mode !== undefined && mode !== "i") ||
     (savedLower !== undefined && (!validId.test(savedLower) || (fields.oldest !== undefined && fields.oldest !== savedLower))))) return refused("invalid_cursor");
   const before = boundary ?? textOf(fields.latest);
   const lower = savedLower ?? textOf(fields.oldest);
-  const history = await historyIn(env, inChannel.roomId, limitOf(fields.limit), before, Boolean(cursor), lower);
+  const inclusive = savedLower !== undefined ? mode === "i" : fields.inclusive === true || fields.inclusive === "true" || fields.inclusive === "1";
+  const history = await historyIn(env, inChannel.roomId, limitOf(fields.limit), before, Boolean(cursor), lower, inclusive);
   if (history === null) return refused(cursor ? "invalid_cursor" : before ? "invalid_ts_latest" : "channel_not_found");
+  const suffix = lower ? ":" + lower + (inclusive ? ":i" : "") : "";
   return answered({
     channel: inChannel.roomId,
     messages: history.messages.map(messageJson),
     has_more: history.next !== undefined,
-    ...(history.next !== undefined && { response_metadata: { next_cursor: prefix + history.next + (lower ? ":" + lower : "") } }),
+    ...(history.next !== undefined && { response_metadata: { next_cursor: prefix + history.next + suffix } }),
   });
 }
 
@@ -276,16 +281,16 @@ const HISTORY_PAGES = 5;
  * without the room's count, which Slack's history has nowhere to put and which, on D1, reads a row
  * for every message the room has.
  */
-async function historyIn(env: Env, roomId: RoomId, limit: number, before: string, continuing: boolean, lower: string): Promise<{ messages: Message[]; next: string | undefined } | null> {
+async function historyIn(env: Env, roomId: RoomId, limit: number, before: string, continuing: boolean, lower: string, inclusive: boolean): Promise<{ messages: Message[]; next: string | undefined } | null> {
   const room = env.CHAT_ROOM.getByName(roomId);
-  const first = await room.historyBefore(roomId, before, lower, !continuing && before !== "");
+  const first = await room.historyBefore(roomId, before, lower, { latest: !continuing && before !== "", inclusive });
   if (!first) return null;
   const collected = first.messages.filter(({ deleted }) => !deleted);
   // Advance past deleted rows, even if a page has no visible messages.
   let oldest = first.messages[0]?.id;
   let hasMore = first.hasMore;
   for (let pages = 1; pages < HISTORY_PAGES && hasMore && collected.length < limit && oldest !== undefined; pages++) {
-    const older = await room.historyBefore(roomId, oldest, lower);
+    const older = await room.historyBefore(roomId, oldest, lower, { latest: false, inclusive });
     if (!older || older.messages.length === 0) {
       hasMore = false;
       break;

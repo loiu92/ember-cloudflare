@@ -1033,15 +1033,16 @@ export class ChatRoom extends DurableObject<Env> {
   }
 
   /** Check a supplied latest once, but let a continuation outlive its boundary message. */
-  async historyBefore(roomId: RoomId, before: string, lower: string, verify = false): Promise<{ messages: Message[]; hasMore: boolean } | null> {
+  async historyBefore(roomId: RoomId, before: string, lower: string, { latest, inclusive }: { latest: boolean; inclusive: boolean }): Promise<{ messages: Message[]; hasMore: boolean } | null> {
     return this.serially(async () => {
       const store = this.storeFor(roomId);
       // Include one extra row for a bounded poll. If that row is the lower bound, a full page
       // is the final page even when the room still has older history.
       const size = lower ? HISTORY_PAGE_SIZE + 1 : HISTORY_PAGE_SIZE;
-      const page = verify ? await store.pageAt({ before }, size) : await store.page(size, before || undefined);
-      if (!page || !lower) return page;
-      const newer = page.messages.filter(({ id }) => id > lower);
+      if (latest && !(await store.find(before))) return null;
+      const page = await store.page(size, before || undefined, latest && inclusive);
+      if (!lower) return page;
+      const newer = page.messages.filter(({ id }) => inclusive ? id >= lower : id > lower);
       return { messages: newer.slice(-HISTORY_PAGE_SIZE), hasMore: newer.length > HISTORY_PAGE_SIZE };
     });
   }
