@@ -5694,6 +5694,19 @@ export class WorkspaceStore {
     return rows.map((row) => row.user_id);
   }
 
+  /** Only current guests and those just removed need a new directory. Earlier removals hear nothing. */
+  async guestDirectoryReaders(roomId: RoomId, removedIds: UserId[], now: number): Promise<UserId[]> {
+    const rows = await this.db.all<UserIdRow>(
+      `SELECT user_id FROM guest_stays WHERE room_id = ?1 AND until_at > ?2
+       AND (user_id IN (SELECT value FROM json_each(?3)) OR EXISTS (
+         SELECT 1 FROM memberships WHERE room_id = ?1 AND user_id = guest_stays.user_id))`,
+      roomId,
+      now,
+      JSON.stringify(removedIds),
+    );
+    return userIdsOf(rows);
+  }
+
   /** Open sign-in guests have no stay. For a room stay both people must still be in that room. */
   async guestCanSee(viewerId: UserId, personId: UserId): Promise<boolean> {
     const blocked = await this.db.all(

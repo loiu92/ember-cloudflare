@@ -2472,6 +2472,8 @@ export type WorkspaceServerFrame =
    * administrators' direct messages. Sent to everyone but administrators.
    */
   | { type: "user.gone"; userId: UserId }
+  /** Room membership changed whose profiles this guest can see. Reload the directory. */
+  | { type: "directory.changed" }
   /**
    * A room of theirs as it is now, sent to everyone in it when it's made, renamed, given another icon,
    * opened to everyone or made private, or put in another section, and to whoever a change puts in it,

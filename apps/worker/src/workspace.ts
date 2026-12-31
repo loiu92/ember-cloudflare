@@ -6802,6 +6802,10 @@ export class Workspace extends DurableObject<Env> {
       room,
       ...((section || saved.sectionChanged) && { section }),
     });
+    // Existing guests need the new roster even when only the added people receive room.saved.
+    if (saved.addedIds.length || saved.removedIds.length) {
+      this.tell(await this.store.guestDirectoryReaders(roomId, saved.removedIds, Date.now()), { type: "directory.changed" });
+    }
     // Whoever it puts in has heard nothing of a hang going on there.
     const hang = saved.addedIds.length > 0 ? await this.store.liveHang(roomId) : null;
     if (hang) this.tell(saved.addedIds, { type: "room.huddle", roomId, huddle: hang });
@@ -6935,6 +6939,7 @@ export class Workspace extends DurableObject<Env> {
         await this.revocationsQueued(now);
       }
       this.tell([user.id], { type: "room.gone", roomId });
+      this.tell(await this.store.guestDirectoryReaders(roomId, [], Date.now()), { type: "directory.changed" });
       await this.tellUnreadThreads(roomId, [user.id]);
       return "left";
     });
@@ -6990,6 +6995,7 @@ export class Workspace extends DurableObject<Env> {
         await this.revocationsQueued(now);
       }
       this.tell(memberIds, { type: "room.gone", roomId });
+      if (found.kind !== "direct") this.tell(await this.store.heldByStays(memberIds), { type: "directory.changed" });
       await this.tellUnreadThreads(roomId, memberIds, followerIds);
       return "deleted";
     });

@@ -734,6 +734,14 @@ describe("Make or revoke administrators", () => {
     expect(sidebarRequests()).toHaveLength(2);
   });
 
+  it("refreshes just the people directory when room membership changes its scope", async () => {
+    const { reload } = await connected();
+    reload.mockClear();
+    socket().receive({ type: "directory.changed" });
+    expect(reload).toHaveBeenCalledOnce();
+    expect(sidebarRequests()).toHaveLength(2);
+  });
+
   it("loads the people directory again once the person signed in is given another role, which decides who it lists them", async () => {
     const { reload } = await connected();
     expect(reload).toHaveBeenCalledTimes(2);

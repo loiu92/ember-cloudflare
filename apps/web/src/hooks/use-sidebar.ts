@@ -303,6 +303,8 @@ export function useSidebar(
             if ((frame.user.role === "administrator") !== heard.current.administrator) reload();
           }
           return changed(frame.user);
+        case "directory.changed":
+          return reloadPeople();
         case "user.gone":
           return hidden(frame.userId);
         case "theme.changed":

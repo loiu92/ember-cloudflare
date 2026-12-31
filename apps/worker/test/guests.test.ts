@@ -451,6 +451,7 @@ describe("One room, and nothing else", () => {
       api(`/api/rooms/${room}`, { method: "PATCH", headers: { Cookie: host.cookie }, body: JSON.stringify({ kind: "closed", memberIds }) });
     expect((await changeMembers([host.user.id])).status).toBe(200);
     expect(await tab.next()).toMatchObject({ type: "room.gone", roomId: room });
+    expect(await tab.next()).toEqual({ type: "directory.changed" });
     expect(await directoryOf(guest)).toEqual([]);
     expect((await api(`/api/users/${host.user.id}`, { headers })).status).toBe(404);
     expect((await api(avatarUrl, { headers })).status).toBe(404);
@@ -473,6 +474,7 @@ describe("One room, and nothing else", () => {
     const out = await api(`/api/rooms/${room}`, { method: "PATCH", headers: { Cookie: host.cookie }, body: JSON.stringify({ kind: "closed", memberIds: [host.user.id] }) });
     expect(out.status, await out.clone().text()).toBe(200);
     expect(await tab.next()).toMatchObject({ type: "room.gone", roomId: room });
+    expect(await tab.next()).toEqual({ type: "directory.changed" });
     expect(await opened(room, guest)).toBe(CloseCode.NotFound);
     expect((await workspaceSql("SELECT room_id FROM memberships WHERE user_id = ?", guest.user.id)) as Array<unknown>).toEqual([]);
 
@@ -500,6 +502,7 @@ describe("One room, and nothing else", () => {
     const out = await api(`/api/rooms/${room}`, { method: "PATCH", headers: { Cookie: host.cookie }, body: JSON.stringify({ kind: "closed", memberIds: [host.user.id] }) });
     expect(out.status, await out.clone().text()).toBe(200);
     expect(await tab.next()).toMatchObject({ type: "room.gone", roomId: room });
+    expect(await tab.next()).toEqual({ type: "directory.changed" });
     expect(await opened(room, guest)).toBe(CloseCode.NotFound);
 
     // The settings' people list marks them as out, with their stay named apart, so the form's chosen
@@ -755,6 +758,7 @@ describe("What a guest hears of people", () => {
       body: JSON.stringify({ kind: "closed", memberIds: [host.user.id, pat.userId, grace.user.id] }),
     });
     expect(inMine.status, await inMine.clone().text()).toBe(200);
+    expect(await patsTab.next()).toEqual({ type: "directory.changed" });
     const inElsewhere = await api(`/api/rooms/${elsewhere}`, { method: "PATCH", headers: { Cookie: host.cookie }, body: JSON.stringify({ kind: "closed", memberIds: [host.user.id, nia.user.id] }) });
     expect(inElsewhere.status).toBe(200);
 
@@ -846,6 +850,30 @@ async function heardIds(tab: WorkspaceSocket, count: number): Promise<string[]> 
 }
 
 describe("What a guest hears of agents", () => {
+  it("refreshes a guest's directory when a selected listener leaves and rejoins the room", async () => {
+    const host = await setUpWithAgents();
+    const agent = await makeAgent(host, "Recap", null);
+    const { id } = await createRoom("Leads", { closedTo: [host.user.id, agent.id], as: host });
+    const patch = (path: string, body: unknown) =>
+      api(`/api/rooms/${id}${path}`, { method: "PATCH", headers: { Cookie: host.cookie }, body: JSON.stringify(body) });
+    expect((await patch("", { listener: agent.id })).status).toBe(200);
+    await addGuest(host, id, "Pat");
+    const guest = await guestSession("Pat");
+    const tab = await openWorkspaceSocket(guest);
+    const hostTab = await openWorkspaceSocket(host);
+
+    for (const present of [false, true]) {
+      expect((await patch("/members", { addedIds: present ? [agent.id] : [], removedIds: present ? [] : [agent.id] })).status).toBe(200);
+      const saved = await tab.next();
+      expect(saved).toMatchObject({ type: "room.saved", room: { id } });
+      if (saved.type === "room.saved" && saved.room.kind === "closed") expect(saved.room.listener).toBe(present ? agent.id : undefined);
+      expect(await tab.next()).toEqual({ type: "directory.changed" });
+      expect((await directoryOf(guest)).some((person) => person.id === agent.id)).toBe(present);
+      expect(await hostTab.next()).toMatchObject({ type: "room.saved" });
+      expect(await hostTab.answers()).toBe(true);
+    }
+  });
+
   it("hears of an agent of their room's renamed, and of no agent of another room's, whose name their directory keeps out", async () => {
     const host = await setUpWithAgents();
     const mine = await createRoom("Designers", { as: host });
