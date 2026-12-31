@@ -672,6 +672,11 @@ export function Composer({
   // A registry read belongs to one submission. Editing can change that submission's text,
   // but consuming the draft or opening a snippet must retire the read before the next draft.
   const pendingLookup = useRef<symbol | null>(null);
+  // A quote, returned message or saved draft starts a different submission, unlike an edit.
+  const replaceDraft = (written: RichTextEditorHandle, markup: string) => {
+    pendingLookup.current = null;
+    written.replace(markup);
+  };
   const openSnippet = () => {
     pendingLookup.current = null;
     setWritingSnippet(true);
@@ -775,7 +780,7 @@ export function Composer({
   useImperativeHandle(ref, () => ({
     focus: () => editor.current?.focus(),
     replace: (markup) => {
-      if (editor.current) return editor.current.replace(markup);
+      if (editor.current) return replaceDraft(editor.current, markup);
       // Before the editor shows, as its code loads, the reply is what it opens with.
       replied.current = true;
       setDraft(markup);
@@ -785,7 +790,7 @@ export function Composer({
     giveBack: (markup, why, alsoSend) => {
       const written = editor.current;
       if (!written?.isBlank()) return false;
-      written.replace(markup);
+      replaceDraft(written, markup);
       setRefusal({ key, why });
       if (alsoSend) setAlsoSend(true);
       return true;
@@ -989,8 +994,7 @@ export function Composer({
       return setNotSaved(true);
     }
     // Only a successful swap retires the submission that belonged to the previous draft.
-    pendingLookup.current = null;
-    written.replace(opened.body);
+    replaceDraft(written, opened.body);
     linkPreviews.dropped();
   };
 
@@ -1057,7 +1061,7 @@ export function Composer({
   const writeAgain = (markup: string) => {
     const written = editor.current;
     if (!written) restoreDraft(key, markup);
-    else if (written.isBlank()) written.replace(markup);
+    else if (written.isBlank()) replaceDraft(written, markup);
   };
 
   // Runs the command written, as Slack does: /shrug sends the message with ¯\_(ツ)_/¯ at its end, and the
