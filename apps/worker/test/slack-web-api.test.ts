@@ -41,7 +41,7 @@ async function historyOf(key: string, channel: string, fields: Record<string, st
   const response = await send("conversations.history", key, new URLSearchParams({ channel, ...fields }).toString(), {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
   });
-  return (await response.json()) as { ok: boolean; error?: string; channel?: string; messages?: HistoryMessage[]; has_more?: boolean };
+  return (await response.json()) as { ok: boolean; error?: string; channel?: string; messages?: HistoryMessage[]; response_metadata?: { next_cursor: string }; has_more?: boolean };
 }
 
 /** A message as conversations.history writes one. */
@@ -388,6 +388,38 @@ describe("Slack Web API reading", () => {
     expect(await envelopeOf(await send("conversations.list", `${bot.id}-wrongwrongxx`))).toEqual([200, { ok: false, error: "invalid_auth" }]);
   });
 
+  it("continues history past 200 messages by latest or cursor without replaying the boundary", async () => {
+    const { administrator, bot, general } = await withBot();
+    // Initialize the room’s SQLite schema before seeding older messages.
+    await historyOf(bot.key, general);
+    await roomSql(
+      general,
+      `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 201)
+       INSERT INTO messages (id, room_id, client_message_id, creator_id, creator_name, body, plain_text, created_at, updated_at)
+       SELECT printf('0000-%04d', i), ?, 'old-' || i, ?, 'Ada', '<p>Old</p>', 'Old', '2020-01-01T00:00:00.000Z', '2020-01-01T00:00:00.000Z' FROM n`,
+      general,
+      administrator.user.id,
+    );
+    await send("chat.postMessage", bot.key, { channel: general, text: "Newest" });
+    const first = await historyOf(bot.key, general, { limit: "200" });
+    expect(first.messages).toHaveLength(200);
+    expect(first.has_more).toBe(true);
+    const latest = first.messages!.at(-1)!.ts;
+    const rest = await historyOf(bot.key, general, { latest, limit: "200" });
+    expect(rest.messages?.map(({ ts }) => ts)).toEqual(["0000-0002", "0000-0001"]);
+    expect(rest.has_more).toBe(false);
+    expect(await historyOf(bot.key, general, { cursor: first.response_metadata!.next_cursor })).toEqual(rest);
+    expect(await historyOf(bot.key, general, { cursor: "missing" })).toEqual({ ok: false, error: "invalid_cursor" });
+    expect(await historyOf(bot.key, general, { latest: "missing" })).toEqual({ ok: false, error: "invalid_ts_latest" });
+
+    // Even a full five pages of deleted rows must give the client a way forward.
+    await roomSql(general, "UPDATE messages SET deleted = 1 WHERE room_id = ? AND id BETWEEN '0000-0002' AND '0000-0201'", general);
+    const empty = await historyOf(bot.key, general, { latest: first.messages![0]!.ts });
+    expect(empty).toMatchObject({ messages: [], has_more: true });
+    const final = await historyOf(bot.key, general, { cursor: empty.response_metadata!.next_cursor });
+    expect(final).toMatchObject({ messages: [{ ts: "0000-0001" }], has_more: false });
+  });
+
   it("reads a room's history, newest first as Slack reads it, as its plain text, with whose each is, and its limit honored", async () => {
     const { administrator, bot, general } = await withBot();
     const inRoom = await connect(general, administrator);
@@ -409,13 +441,15 @@ describe("Slack Web API reading", () => {
     const lastTwo = await historyOf(bot.key, general, { limit: "2" });
     expect(lastTwo.messages?.map(({ text }) => text)).toEqual(["Third, from the bot", "Second, from the bot"]);
     expect(lastTwo.has_more).toBe(true);
+    const next = lastTwo.response_metadata!.next_cursor;
+    expect((await historyOf(bot.key, general, { cursor: next })).messages).toEqual(read.messages!.slice(2));
     // A JSON body's limit, which a number holds, too.
     const jsonLimit = (await (await send("conversations.history", bot.key, { channel: general, limit: 1 })).json()) as { messages?: HistoryMessage[]; has_more?: boolean };
     expect(jsonLimit.messages?.map(({ text }) => text)).toEqual(["Third, from the bot"]);
     expect(jsonLimit.has_more).toBe(true);
     // As its scripts also read it: a GET, whose fields the query carries.
     const got = await api(`/api/conversations.history?channel=${general}&limit=2`, { method: "GET", headers: { Authorization: `Bearer ${bot.key}` } });
-    expect(await envelopeOf(got)).toEqual([200, { ok: true, channel: general, has_more: true, messages: [expect.objectContaining({ text: "Third, from the bot" }), expect.objectContaining({ text: "Second, from the bot" })] }]);
+    expect(await envelopeOf(got)).toEqual([200, { ok: true, channel: general, has_more: true, response_metadata: { next_cursor: next }, messages: [expect.objectContaining({ text: "Third, from the bot" }), expect.objectContaining({ text: "Second, from the bot" })] }]);
 
     const closed = await createRoom("Launch", { closedTo: [administrator.user.id], as: administrator });
     expect(await envelopeOf(await send("conversations.history", bot.key, { channel: closed.id }))).toEqual([200, { ok: false, error: "not_in_channel" }]);

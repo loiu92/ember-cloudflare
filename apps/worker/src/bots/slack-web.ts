@@ -46,7 +46,7 @@ export function slackWebAction(request: Request, env: Env, pathname: string): ((
 }
 
 /** Why a method answers with nothing, in Slack's words for it. */
-type SlackWebError = SlackError | "invalid_auth" | "channel_not_found" | "not_in_channel" | "message_not_found" | "cant_update_message" | "cant_delete_message";
+type SlackWebError = SlackError | "invalid_cursor" | "invalid_ts_latest" | "invalid_auth" | "channel_not_found" | "not_in_channel" | "message_not_found" | "cant_update_message" | "cant_delete_message";
 
 /** What a method answers having worked, as Slack's JSON has it: its envelope, always at 200. */
 const answered = (fields: Record<string, unknown>) => Response.json({ ok: true, ...fields });
@@ -228,10 +228,20 @@ async function conversationsHistory(env: Env, request: Request): Promise<Respons
   if (fields instanceof Response) return fields;
   const inChannel = await botChannelIn(env, key, fields);
   if (inChannel instanceof Response) return inChannel;
-  const history = await historyIn(env, inChannel.roomId, limitOf(fields.limit));
-  // The room is there, so its page is there to read.
-  if (history === null) return refused("channel_not_found");
-  return answered({ channel: inChannel.roomId, messages: history.messages.map(messageJson), has_more: history.hasMore });
+  // A cursor continues a bounded scan, even when the last page contained only deleted messages.
+  // Otherwise, latest is the exclusive ts of the oldest message the caller already has.
+  const cursor = fields.cursor;
+  if (cursor !== undefined && typeof cursor !== "string") return refused("invalid_cursor");
+  if (!cursor && fields.latest !== undefined && typeof fields.latest !== "string") return refused("invalid_ts_latest");
+  const before = cursor || textOf(fields.latest);
+  const history = await historyIn(env, inChannel.roomId, limitOf(fields.limit), before);
+  if (history === null) return refused(cursor ? "invalid_cursor" : before ? "invalid_ts_latest" : "channel_not_found");
+  return answered({
+    channel: inChannel.roomId,
+    messages: history.messages.map(messageJson),
+    has_more: history.next !== undefined,
+    ...(history.next !== undefined && { response_metadata: { next_cursor: history.next } }),
+  });
 }
 
 /** How many messages a history read takes: `limit`, between 1 and 200, or 100, as Slack reads none. */
@@ -246,14 +256,14 @@ const HISTORY_PAGES = 5;
 /**
  * The newest `limit` of a room's messages, newest first, as Slack's history reads them, with whether
  * the room has older ones than the oldest answered: the pages a bot reads, gathered back from the
- * newest until it has `limit`, its deleted messages left out, at five pages of the room's at most, so
+ * requested boundary until it has `limit`, its deleted messages left out, at five pages of the room's at most, so
  * a room whose tail is its deleted messages' places can't be walked page by page. Each page is read
  * without the room's count, which Slack's history has nowhere to put and which, on D1, reads a row
  * for every message the room has.
  */
-async function historyIn(env: Env, roomId: RoomId, limit: number): Promise<{ messages: Message[]; hasMore: boolean } | null> {
+async function historyIn(env: Env, roomId: RoomId, limit: number, before: string): Promise<{ messages: Message[]; next: string | undefined } | null> {
   const room = env.CHAT_ROOM.getByName(roomId);
-  const first = await room.outsidePage(roomId, {});
+  const first = await room.outsidePage(roomId, before ? { before } : {});
   if (first === null) return null;
   const collected = first.messages.filter(({ deleted }) => deleted !== true);
   // The room pages from a deleted message all the same, so the cursor is the page's first, kept or not.
@@ -266,8 +276,11 @@ async function historyIn(env: Env, roomId: RoomId, limit: number): Promise<{ mes
     oldest = older.messages[0]!.id;
     hasMore = older.hasMore;
   }
-  // Short of the limit with pages still behind it says so, as Slack's own truncated pages do.
-  return { messages: collected.slice(-limit).reverse(), hasMore: hasMore || collected.length > limit };
+  const messages = collected.slice(-limit).reverse();
+  // If the last page overfilled the limit, keep its surplus for the next request. Otherwise
+  // resume after everything scanned, including any deleted rows at the five-page cutoff.
+  const next = collected.length > limit ? messages.at(-1)!.id : hasMore ? oldest : undefined;
+  return { messages, next };
 }
 
 /** A message as Slack's API writes one: its plain text as `text`, its id as `ts`, and who wrote it as `user`. */
