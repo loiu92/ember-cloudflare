@@ -1032,9 +1032,18 @@ export class ChatRoom extends DurableObject<Env> {
     return this.serially(() => this.storeFor(roomId).pageAt(cursor, HISTORY_PAGE_SIZE));
   }
 
-  /** Resume an ordered scan even if the message at its exclusive boundary has since been removed. */
-  async historyBefore(roomId: RoomId, before: string): Promise<{ messages: Message[]; hasMore: boolean }> {
-    return this.serially(() => this.storeFor(roomId).page(HISTORY_PAGE_SIZE, before));
+  /** Check a supplied latest once, but let a continuation outlive its boundary message. */
+  async historyBefore(roomId: RoomId, before: string, lower: string, verify = false): Promise<{ messages: Message[]; hasMore: boolean } | null> {
+    return this.serially(async () => {
+      const store = this.storeFor(roomId);
+      // Include one extra row for a bounded poll. If that row is the lower bound, a full page
+      // is the final page even when the room still has older history.
+      const size = lower ? HISTORY_PAGE_SIZE + 1 : HISTORY_PAGE_SIZE;
+      const page = verify ? await store.pageAt({ before }, size) : await store.page(size, before || undefined);
+      if (!page || !lower) return page;
+      const newer = page.messages.filter(({ id }) => id > lower);
+      return { messages: newer.slice(-HISTORY_PAGE_SIZE), hasMore: newer.length > HISTORY_PAGE_SIZE };
+    });
   }
 
   /**
@@ -1055,16 +1064,21 @@ export class ChatRoom extends DurableObject<Env> {
    * turns the bot away, as `createBotMessage` does, or has no such message, `FORBIDDEN` when it's someone
    * else's, then why the room keeps nothing of `markup` and `cards`.
    */
-  async editBotMessage(roomId: RoomId, { bot, authorizedAt }: BotAccess, messageId: string, markup: string, cards: Card[] = [], retainAttachments = false): Promise<Message | string> {
+  async editBotMessage(roomId: RoomId, { bot, authorizedAt }: BotAccess, messageId: string, markup: string, cards: Card[] = [], retain?: "attachments" | "content"): Promise<Message | string> {
     return this.serially(async () => {
       const now = new Date().toISOString();
       if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return NOT_FOUND;
       const store = this.storeFor(roomId);
       const message = await this.botsOwn(store, bot, messageId);
       if (typeof message === "string") return message;
-      // Read retained attachments in the same serialized edit as the replacement text.
-      const retained = retainAttachments ? message.cards?.filter((card) => card.source === "attachment") : undefined;
-      const body = await this.prepareWithCards(markup, retained ? [...cards, ...retained] : cards);
+      // Merge omitted fields with the version read under the room's edit lock.
+      if (retain === "content") {
+        markup = message.body;
+        cards = [...(message.cards ?? []).filter((card) => card.source === "blocks"), ...cards];
+      } else if (retain === "attachments") {
+        cards = [...cards, ...(message.cards ?? []).filter((card) => card.source === "attachment")];
+      }
+      const body = await this.prepareWithCards(markup, cards);
       return typeof body === "string" ? body : this.edit(store, message, body, now);
     });
   }

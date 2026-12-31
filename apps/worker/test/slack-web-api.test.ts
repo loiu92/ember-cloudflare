@@ -273,6 +273,18 @@ describe("Slack Web API posting", () => {
 });
 
 describe("Slack Web API editing", () => {
+  it("retains blocks when replacing or clearing only attachments", async () => {
+    const { bot, general: channel } = await withBot();
+    const blocks = [{ type: "section", text: { type: "mrkdwn", text: "*Deploy*" } }];
+    const posted = await send("chat.postMessage", bot.key, { channel, blocks, attachments: [{ title: "Queued" }] });
+    const { ts } = await posted.json() as { ts: string };
+    const updated = await send("chat.update", bot.key, { channel, ts, attachments: [{ title: "Done" }] });
+    expect(await updated.json()).toMatchObject({ ok: true, text: "Deploy\nDone" });
+    const cleared = await send("chat.update", bot.key, { channel, ts, attachments: [] });
+    expect(await cleared.json()).toMatchObject({ ok: true, text: "Deploy" });
+    expect(await historyOf(bot.key, channel)).toMatchObject({ messages: [{ text: "Deploy" }] });
+  });
+
   it("lets a bot replace its own message's text, and its cards when the fields bring blocks", async () => {
     const { bot, general } = await withBot();
     const posted = (await (await send("chat.postMessage", bot.key, { channel: general, text: "Deploying", attachments: [{ title: "web" }] })).json()) as { ts?: string };
@@ -388,6 +400,21 @@ describe("Slack Web API reading", () => {
     expect(await envelopeOf(await send("conversations.list", `${bot.id}-wrongwrongxx`))).toEqual([200, { ok: false, error: "invalid_auth" }]);
   });
 
+  it("stops history and its pagination at the exclusive oldest timestamp", async () => {
+    const { bot, general } = await withBot();
+    for (const text of ["Old", "Boundary", "New", "Newest"]) await send("chat.postMessage", bot.key, { channel: general, text });
+    const all = (await historyOf(bot.key, general)).messages!;
+    const oldest = all[2]!.ts;
+    const first = await historyOf(bot.key, general, { oldest, limit: "1" });
+    expect(first).toMatchObject({ messages: [all[0]], has_more: true });
+    const rest = await historyOf(bot.key, general, { oldest, cursor: first.response_metadata!.next_cursor });
+    expect(rest).toMatchObject({ messages: [all[1]], has_more: false });
+    expect(rest.response_metadata).toBeUndefined();
+    expect(await historyOf(bot.key, general, { cursor: first.response_metadata!.next_cursor })).toEqual(rest);
+    expect(await historyOf(bot.key, general, { oldest: all[0]!.ts })).toMatchObject({ messages: [], has_more: false });
+    expect(await historyOf(bot.key, general, { oldest: "bad value" })).toMatchObject({ error: "invalid_ts_oldest" });
+  });
+
   it("continues history after the bot deletes the last message on the previous page", async () => {
     const { bot, general, random } = await withBot();
     for (const text of ["Older", "Boundary"]) await send("chat.postMessage", bot.key, { channel: general, text });
@@ -429,6 +456,10 @@ describe("Slack Web API reading", () => {
     const first = await historyOf(bot.key, general, { limit: "200" });
     expect(first.messages).toHaveLength(200);
     expect(first.has_more).toBe(true);
+    const bounded = await historyOf(bot.key, general, { limit: "200", oldest: "0000-0002" });
+    expect(bounded.messages).toEqual(first.messages);
+    expect(bounded.has_more).toBe(false);
+    expect(bounded.response_metadata).toBeUndefined();
     const latest = first.messages!.at(-1)!.ts;
     const rest = await historyOf(bot.key, general, { latest, limit: "200" });
     expect(rest.messages?.map(({ ts }) => ts)).toEqual(["0000-0002", "0000-0001"]);

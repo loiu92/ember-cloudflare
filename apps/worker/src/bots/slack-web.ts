@@ -46,7 +46,7 @@ export function slackWebAction(request: Request, env: Env, pathname: string): ((
 }
 
 /** Why a method answers with nothing, in Slack's words for it. */
-type SlackWebError = SlackError | "invalid_cursor" | "invalid_ts_latest" | "invalid_auth" | "channel_not_found" | "not_in_channel" | "message_not_found" | "cant_update_message" | "cant_delete_message";
+type SlackWebError = SlackError | "invalid_cursor" | "invalid_ts_latest" | "invalid_ts_oldest" | "invalid_auth" | "channel_not_found" | "not_in_channel" | "message_not_found" | "cant_update_message" | "cant_delete_message";
 
 /** What a method answers having worked, as Slack's JSON has it: its envelope, always at 200. */
 const answered = (fields: Record<string, unknown>) => Response.json({ ok: true, ...fields });
@@ -188,9 +188,16 @@ async function chatUpdate(env: Env, request: Request): Promise<Response> {
   if (ts === "") return refused("message_not_found");
   // As `chat.postMessage` keeps them: an update without the bot's webhook would take the acting buttons
   // the message's card has.
-  const message = slackMessage(fields, inChannel.access.takesClicks, true);
+  const attachmentsOnly = fields.text === undefined && fields.blocks === undefined && fields.attachments !== undefined;
+  const clearAttachments = attachmentsOnly && (Array.isArray(fields.attachments)
+    ? fields.attachments.length === 0
+    : typeof fields.attachments === "string" && /^\s*\[\s*\]\s*$/.test(fields.attachments));
+  const message = clearAttachments ? { markup: "", cards: [] } : slackMessage(fields, inChannel.access.takesClicks, true);
   if (typeof message === "string") return refused(message);
-  const edited = await env.CHAT_ROOM.getByName(inChannel.roomId).editBotMessage(inChannel.roomId, inChannel.access, ts, message.markup, message.cards, fields.attachments === undefined);
+  const edited = await env.CHAT_ROOM.getByName(inChannel.roomId).editBotMessage(
+    inChannel.roomId, inChannel.access, ts, message.markup, message.cards,
+    attachmentsOnly ? "content" : fields.attachments === undefined ? "attachments" : undefined,
+  );
   if (edited === NOT_FOUND) return refused("message_not_found");
   if (edited === FORBIDDEN) return refused("cant_update_message");
   if (typeof edited === "string") return refused(whyNothingKept(edited));
@@ -233,16 +240,22 @@ async function conversationsHistory(env: Env, request: Request): Promise<Respons
   const cursor = fields.cursor;
   if (cursor !== undefined && typeof cursor !== "string") return refused("invalid_cursor");
   if (!cursor && fields.latest !== undefined && typeof fields.latest !== "string") return refused("invalid_ts_latest");
+  const validId = /^[a-zA-Z0-9_-]{1,128}$/;
+  if (fields.oldest !== undefined && (typeof fields.oldest !== "string" || !validId.test(fields.oldest))) return refused("invalid_ts_oldest");
   const prefix = inChannel.roomId + ":";
-  const before = cursor ? cursor.slice(prefix.length) : textOf(fields.latest);
-  if (cursor && (!cursor.startsWith(prefix) || !/^[a-zA-Z0-9_-]{1,128}$/.test(before))) return refused("invalid_cursor");
-  const history = await historyIn(env, inChannel.roomId, limitOf(fields.limit), before, Boolean(cursor));
+  // Carry the lower bound with the cursor for callers that only send next_cursor on later pages.
+  const [boundary, savedLower, extra] = cursor ? cursor.slice(prefix.length).split(":") : [];
+  if (cursor && (!cursor.startsWith(prefix) || !boundary || !validId.test(boundary) || extra !== undefined ||
+    (savedLower !== undefined && (!validId.test(savedLower) || (fields.oldest !== undefined && fields.oldest !== savedLower))))) return refused("invalid_cursor");
+  const before = boundary ?? textOf(fields.latest);
+  const lower = savedLower ?? textOf(fields.oldest);
+  const history = await historyIn(env, inChannel.roomId, limitOf(fields.limit), before, Boolean(cursor), lower);
   if (history === null) return refused(cursor ? "invalid_cursor" : before ? "invalid_ts_latest" : "channel_not_found");
   return answered({
     channel: inChannel.roomId,
     messages: history.messages.map(messageJson),
     has_more: history.next !== undefined,
-    ...(history.next !== undefined && { response_metadata: { next_cursor: prefix + history.next } }),
+    ...(history.next !== undefined && { response_metadata: { next_cursor: prefix + history.next + (lower ? ":" + lower : "") } }),
   });
 }
 
@@ -263,21 +276,21 @@ const HISTORY_PAGES = 5;
  * without the room's count, which Slack's history has nowhere to put and which, on D1, reads a row
  * for every message the room has.
  */
-async function historyIn(env: Env, roomId: RoomId, limit: number, before: string, continuing: boolean): Promise<{ messages: Message[]; next: string | undefined } | null> {
+async function historyIn(env: Env, roomId: RoomId, limit: number, before: string, continuing: boolean, lower: string): Promise<{ messages: Message[]; next: string | undefined } | null> {
   const room = env.CHAT_ROOM.getByName(roomId);
-  // Only a continuation uses the ordering key directly. A caller-supplied latest must still exist.
-  const first = continuing
-    ? await room.historyBefore(roomId, before)
-    : await room.outsidePage(roomId, before ? { before } : {});
-  if (first === null) return null;
-  const collected = first.messages.filter(({ deleted }) => deleted !== true);
+  const first = await room.historyBefore(roomId, before, lower, !continuing && before !== "");
+  if (!first) return null;
+  const collected = first.messages.filter(({ deleted }) => !deleted);
   // Advance past deleted rows, even if a page has no visible messages.
   let oldest = first.messages[0]?.id;
   let hasMore = first.hasMore;
   for (let pages = 1; pages < HISTORY_PAGES && hasMore && collected.length < limit && oldest !== undefined; pages++) {
-    const older = await room.historyBefore(roomId, oldest);
-    if (older.messages.length === 0) break;
-    collected.unshift(...older.messages.filter(({ deleted }) => deleted !== true));
+    const older = await room.historyBefore(roomId, oldest, lower);
+    if (!older || older.messages.length === 0) {
+      hasMore = false;
+      break;
+    }
+    collected.unshift(...older.messages.filter(({ deleted }) => !deleted));
     oldest = older.messages[0]!.id;
     hasMore = older.hasMore;
   }
