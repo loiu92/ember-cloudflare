@@ -1,5 +1,5 @@
 import type { DirectoryUser, Room, RoomId, SharedRoom, User } from "@ember/protocol";
-import { MENTION_CONTENT_TYPE, ROOM_MENTION_CONTENT_TYPE, writtenBody } from "@ember/richtext/dom";
+import { GROUP_MENTION_CONTENT_TYPE, MENTION_CONTENT_TYPE, ROOM_MENTION_CONTENT_TYPE, writtenBody } from "@ember/richtext/dom";
 
 // The commands a message can start with, after a /: Slack's own, those Ember has the means for, under
 // Slack's names and in its words, with a room where Slack has a channel. Any message that starts with a
@@ -168,6 +168,12 @@ export function bodyAfter(markup: string, ...taken: Taken[]): string {
     } else dropText(template.content, take);
   }
   return template.innerHTML;
+}
+
+/** A group in the recipient position must never resolve to a person by its displayed name. */
+export function groupMentionAfter(markup: string, length: number): boolean {
+  const first = firstAfter(markup, length);
+  return first instanceof Element && first.getAttribute("content-type") === GROUP_MENTION_CONTENT_TYPE;
 }
 
 /** The id of whom the message `markup` mentions first thing after its first `length` characters, and the white space after them, or null. */

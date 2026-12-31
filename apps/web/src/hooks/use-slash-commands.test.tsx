@@ -1,5 +1,5 @@
 import { hangPath, searchPath, type Account, type DirectoryUser, type DirectRoom, type Involvement, type Me, type Room, type RoomSettings, type SharedRoom, type SidebarRoom } from "@ember/protocol";
-import { bodyFromPlainText, mentionContent, roomMentionContent } from "@ember/richtext/dom";
+import { bodyFromPlainText, GROUP_MENTION_CONTENT_TYPE, mentionContent, mentionGroupContent, mentionGroupSgid, roomMentionContent } from "@ember/richtext/dom";
 import { renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -315,6 +315,27 @@ describe("/ commands", () => {
 
     await run(written("/rename"));
     expect(navigate).toHaveBeenLastCalledWith(roomSettingsPath("open", general.id));
+  });
+
+  const group = { id: "g000000000000001", name: grace.name };
+  const content = mentionGroupContent(group).replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+  const groupMention = `<action-text-attachment sgid="${mentionGroupSgid(group.id)}" content="${content}" content-type="${GROUP_MENTION_CONTENT_TYPE}"></action-text-attachment>`;
+
+  it("rejects a group as the /msg recipient even when a person has the same name", async () => {
+    serve({ "POST /api/directs": { room: withGrace } });
+    const message = written("", `<p>/msg ${groupMention} private note</p>`);
+    expect(message.typed.argument).toBe("@Grace Hopper private note");
+    expect(await runIn(general).run(message)).toBe(false);
+    expect(requests()).toEqual([]);
+    expect(sendAway).not.toHaveBeenCalled();
+    expect(flash).toHaveBeenLastCalledWith("alert", "Write /msg, then @someone or #room, then your message.");
+  });
+
+  it("preserves a group mention in the /msg body after a person recipient", async () => {
+    serve({ "POST /api/directs": { room: withGrace } });
+    const message = written("", `<p>/msg ${mention(grace)} ask ${groupMention}</p>`);
+    expect(await runIn(general).run(message)).toBe(true);
+    expect(sendAway).toHaveBeenCalledWith(withGrace.id, expect.objectContaining({ body: expect.stringContaining(GROUP_MENTION_CONTENT_TYPE) }));
   });
 
   it("sends /msg's message to whom it mentions, in a DM with them, as a message written there while it was away", async () => {

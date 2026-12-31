@@ -10,7 +10,7 @@ import { roomName, toSentence } from "@/lib/directs";
 import { hasHangs } from "@/lib/hang-people";
 import { sendAway } from "@/lib/outbox";
 import type { RoomAnswer } from "@/lib/room-list";
-import { bodyAfter, commandsIn, isBlankBody, mentionAfter, personNamedIn, roomMentionAfter, roomNamedIn, type CommandName, type CommandRunner, type SlashCommand, type Taken } from "@/lib/slash-commands";
+import { bodyAfter, commandsIn, groupMentionAfter, isBlankBody, mentionAfter, personNamedIn, roomMentionAfter, roomNamedIn, type CommandName, type CommandRunner, type SlashCommand, type Taken } from "@/lib/slash-commands";
 import { useAccount } from "./use-account";
 import { PeopleContext, useNameOf } from "./use-directory";
 import { isTooLong, pendingMessage } from "./use-room";
@@ -257,6 +257,7 @@ export function useSlashCommands({ room, me, involvement, rooms, askForRoom, onF
    * as the # list writes it, or names after a # as typed.
    */
   function recipientOf(length: number, argument: string, markup: string, mentions: User[]): Recipient | null {
+    if (groupMentionAfter(markup, length)) return null;
     const mentioned = mentionAfter(markup, length);
     const person = mentioned ? (people.get(mentioned) ?? mentions.find(({ id }) => id === mentioned)) : personNamedIn(argument, [], people.values())?.named;
     if (person) {
