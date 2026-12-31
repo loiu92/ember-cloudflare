@@ -1,7 +1,7 @@
 import { GROUP_MEMBER_UNKNOWN, GROUP_NAME_TAKEN, GROUP_TOO_BIG, GROUPS_FULL, MAX_GROUP_NAME_LENGTH, MAX_GROUPS, type Directory, type NewWorkspace, type UserGroup } from "@ember/protocol";
 import { GROUP_MENTION_CONTENT_TYPE, mentionGroupSgid } from "@ember/richtext";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { api, connect, cookieOf, createRoom, direct, freshDeploy, freshRoom, post, pushBrowser, roomSql, shown, signIn, workspaceSql, type PushBrowser, type Session } from "./support";
+import { api, connect, cookieOf, createRoom, direct, freshDeploy, freshRoom, openWorkspaceSocket, post, pushBrowser, roomSql, shown, signIn, workspaceSql, type PushBrowser, type Session } from "./support";
 
 const ada = { name: "Ada Lovelace", emailAddress: "ada@example.com", password: "analytical engine" };
 
@@ -66,6 +66,27 @@ const groupMention = (groupId: string) => `<action-text-attachment sgid="${menti
 beforeEach(freshDeploy);
 
 describe("User groups", () => {
+  it("tells a connected member to refresh the directory after each successful group mutation", async () => {
+    const administrator = await setUp();
+    const grace = await signIn("Grace Hopper");
+    const tab = await openWorkspaceSocket(grace);
+    try {
+      const group = await groupOf(await add(administrator, { name: "design", memberIds: [] }), 201);
+      expect(await tab.next()).toEqual({ type: "groups.changed" });
+      expect(await directoryGroups(grace)).toEqual([group]);
+      const renamed = await groupOf(await change(administrator, group.id, { name: "studio", memberIds: [grace.user.id] }));
+      expect(await tab.next()).toEqual({ type: "groups.changed" });
+      expect(await directoryGroups(grace)).toEqual([renamed]);
+      expect((await remove(grace, group.id)).status).toBe(403);
+      expect(await tab.answers()).toBe(true);
+      expect((await remove(administrator, group.id)).status).toBe(204);
+      expect(await tab.next()).toEqual({ type: "groups.changed" });
+      expect(await directoryGroups(grace)).toEqual([]);
+    } finally {
+      tab.ws.close();
+    }
+  });
+
   it("makes a group, keeping the name lowercased and everyone sent in it, and lists it by name", async () => {
     const administrator = await setUp();
     const grace = await signIn("Grace Hopper");

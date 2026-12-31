@@ -718,6 +718,15 @@ describe("Make or revoke administrators", () => {
     return { onSessionChanged, reload, update, remove };
   }
 
+  it("reloads the directory without reloading rooms when another tab changes a group", async () => {
+    const { reload } = await connected();
+    reload.mockClear();
+    const before = sidebarRequests().length;
+    socket().receive({ type: "groups.changed" });
+    expect(reload).toHaveBeenCalledOnce();
+    expect(sidebarRequests()).toHaveLength(before);
+  });
+
   it("changes whoever the workspace socket says has changed in the people directory", async () => {
     const { onSessionChanged, update } = await connected();
     const promoted = listed(grace, "administrator");

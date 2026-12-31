@@ -5075,6 +5075,7 @@ export class Workspace extends DurableObject<Env> {
       if ((await this.store.userGroups()).length >= MAX_GROUPS) return "full";
       const id = sortableId();
       await this.store.createUserGroup({ id, name, memberIds, createdBy: user.id }, new Date().toISOString());
+      this.broadcast({ type: "groups.changed" });
       return this.shownGroup(id);
     });
   }
@@ -5109,6 +5110,7 @@ export class Workspace extends DurableObject<Env> {
         if (taken !== null && taken !== groupId) return "name taken";
       }
       await this.store.changeUserGroup(groupId, { name, memberIds }, new Date().toISOString());
+      this.broadcast({ type: "groups.changed" });
       return this.shownGroup(groupId);
     });
   }
@@ -5125,6 +5127,7 @@ export class Workspace extends DurableObject<Env> {
       if (!(await this.store.isAdministrator(user.id))) return "forbidden";
       if (!(await this.store.userGroupWithId(groupId))) return "not found";
       await this.store.deleteUserGroup(groupId);
+      this.broadcast({ type: "groups.changed" });
       return "deleted";
     });
   }

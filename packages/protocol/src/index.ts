@@ -2498,6 +2498,8 @@ export type WorkspaceServerFrame =
    * but of an AI agent only administrators' direct messages reach, which only administrators hear.
    */
   | { type: "user.updated"; user: DirectoryUser }
+  /** Group names or membership changed. Reload the directory using the viewer's own session. */
+  | { type: "groups.changed" }
   /**
    * An AI agent the people directory no longer lists to them, as an administrator has kept it to
    * administrators' direct messages. Sent to everyone but administrators.

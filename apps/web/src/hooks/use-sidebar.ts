@@ -294,6 +294,8 @@ export function useSidebar(
           return change({ type: "hang sounds", sounds: frame.sounds });
         case "huddles.changed":
           return hangsChanged();
+        case "groups.changed":
+          return reloadPeople();
         case "user.updated":
           if (!isSomeoneElse(frame.user)) {
             youFrames.current++;
