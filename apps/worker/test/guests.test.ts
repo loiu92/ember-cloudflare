@@ -1,4 +1,4 @@
-import { ASSISTANT_ID, type Directory, type DirectoryUser, type Me, type RoomGuest, type RoomId, type RoomSettings, CloseCode } from "@ember/protocol";
+import { ASSISTANT_ID, type Directory, type DirectoryUser, type Me, type PersonAnswer, type RoomGuest, type RoomId, type RoomSettings, CloseCode } from "@ember/protocol";
 import { MENTION_CONTENT_TYPE, ROOM_MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { NewWorkspace } from "@ember/protocol";
@@ -850,6 +850,33 @@ async function heardIds(tab: WorkspaceSocket, count: number): Promise<string[]> 
 }
 
 describe("What a guest hears of agents", () => {
+  it("shows a guest who set up an agent only while the creator shares their room", async () => {
+    const host = await setUpWithAgents();
+    const creator = await signIn("Grace");
+    const headers = { Cookie: host.cookie };
+    const promote = await api(`/api/account/users/${creator.user.id}`, { method: "PATCH", headers, body: JSON.stringify({ role: "administrator" }) });
+    expect(promote.status).toBe(200);
+    const agent = await makeAgent(creator, "Recap", null);
+    const { id } = await createRoom("Leads", { closedTo: [host.user.id, agent.id], as: host });
+    await addGuest(host, id, "Pat");
+    const guest = await guestSession("Pat");
+    const profile = async (viewer: Session) => {
+      const response = await api(`/api/users/${agent.id}`, { headers: { Cookie: viewer.cookie } });
+      expect(response.status).toBe(200);
+      return ((await response.json()) as PersonAnswer).agent;
+    };
+    expect(await profile(host)).toMatchObject({ setUpBy: shown(creator.user) });
+    expect(await profile(guest)).toMatchObject({ description: "Sums up long threads" });
+    expect(await profile(guest)).not.toHaveProperty("setUpBy");
+
+    for (const present of [true, false]) {
+      const body = JSON.stringify({ addedIds: present ? [creator.user.id] : [], removedIds: present ? [] : [creator.user.id] });
+      expect((await api(`/api/rooms/${id}/members`, { method: "PATCH", headers, body })).status).toBe(200);
+      if (present) expect(await profile(guest)).toMatchObject({ setUpBy: shown(creator.user) });
+      else expect(await profile(guest)).not.toHaveProperty("setUpBy");
+    }
+  });
+
   it("refreshes a guest's directory when a selected listener leaves and rejoins the room", async () => {
     const host = await setUpWithAgents();
     const agent = await makeAgent(host, "Recap", null);

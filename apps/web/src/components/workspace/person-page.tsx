@@ -329,7 +329,8 @@ function AboutAgent({ name, agent, meId }: { name: string; agent: AgentProfile; 
       <h1 className="text-[23px] leading-[1.2] font-bold">{name}</h1>
       <div>{agent.description}</div>
       <div className="mx-auto max-w-[32em] text-[0.8em] text-muted-foreground">
-        {runsOn(agent)} {agent.setUpBy.id === meId ? "You" : nameOf(agent.setUpBy)} set it up.
+        {runsOn(agent)}
+        {agent.setUpBy && ` ${agent.setUpBy.id === meId ? "You" : nameOf(agent.setUpBy)} set it up.`}
       </div>
     </div>
   );

@@ -120,7 +120,8 @@ export interface AgentProfile {
   description: string;
   model: string;
   modelName: string;
-  setUpBy: User;
+  /** Omitted when the creator is outside the viewer's room. */
+  setUpBy?: User;
 }
 
 /** What `GET /api/account/agents` answers: the agents, by name. */

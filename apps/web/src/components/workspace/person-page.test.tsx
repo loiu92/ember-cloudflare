@@ -355,6 +355,13 @@ describe("A bot's profile", () => {
       expect(onStartDirect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: recap.id, name: "Recap" }));
     });
 
+    it("keeps the model details without naming a creator outside the guest's room", async () => {
+      const { description, model, modelName } = HAIKU;
+      showAgent({ description, model, modelName });
+      expect(await heading()).toHaveTextContent(/^Recap$/);
+      expect(runsOn()).toHaveTextContent(/Claude Haiku 5\.5.*Anthropic\.$/);
+    });
+
     it("says a Workers AI model runs on Cloudflare, and names each other model's maker it knows", async () => {
       const models: Array<[Pick<AgentProfile, "model" | "modelName">, RegExp]> = [
         [{ model: "@cf/zai-org/glm-4.7-flash", modelName: "GLM-4.7 Flash" }, /^An AI agent running on GLM-4\.7 Flash, on Cloudflare’s Workers AI\. /],

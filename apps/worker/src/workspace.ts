@@ -5099,6 +5099,10 @@ export class Workspace extends DurableObject<Env> {
     const [person, administrator] = await Promise.all([this.store.personWithProfile(userId), this.store.isAdministrator(session.user.id)]);
     if (!person || (person.keptFor === "admin-dms" && !administrator)) return "not found";
     const agent = person.agent ? await this.store.agentProfile(userId) : null;
+    // Sharing a room with an agent does not grant access to its creator's identity.
+    if (session.guest && agent?.setUpBy && !(await this.store.guestCanSee(session.user.id, agent.setUpBy.id))) {
+      delete agent.setUpBy;
+    }
     if (administrator) {
       const transferable = person.status === "active" && person.role !== "bot";
       return { person, transfer: transferable ? { userId: person.id, sessionId: session.id, shownAt: Date.now() } : null, agent };
