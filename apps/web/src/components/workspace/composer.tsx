@@ -1074,29 +1074,39 @@ export function Composer({
     if (command?.command) return run(written!, command);
     if (written && !written.isBlank() && onRunCommand && commandFragmentOf(writtenBody(written.value()).plainText) !== null) {
       if (running.current) return;
-      running.current = true;
       void (async () => {
-        try {
-          let known = await needCommands();
-          if (!editor.current || editor.current.isBlank()) return;
-          let invocation = known && commandInvocationOf(writtenBody(editor.current.value()).plainText, known);
-          if (!invocation && commands !== null) {
-            known = await askAnew();
-            if (!editor.current || editor.current.isBlank()) return;
-            invocation = known && commandInvocationOf(writtenBody(editor.current.value()).plainText, known);
+        // A cached miss gets one fresh lookup. Each wait can change the draft completely.
+        for (const refresh of [false, true]) {
+          let known: Command[] | null;
+          running.current = true;
+          try {
+            known = await (refresh ? askAnew() : needCommands());
+          } finally {
+            // A built-in takes its own lock until its callback finishes.
+            running.current = false;
           }
+          const current = editor.current;
+          if (!current || current.isBlank()) return;
+          const markup = current.value();
+          const typed = onCommand ? commandIn(markup) : null;
+          if (typed?.command) return run(current, typed);
+          const text = typed?.plainText ?? writtenBody(markup).plainText;
+          if (commandFragmentOf(text) === null) return sendWritten();
           if (!known) return setNotACommand("Commands couldn't be loaded. Try again.");
+          const invocation = commandInvocationOf(text, known);
           if (!invocation) {
-            if (command) setNotACommand(isntACommand(command.typed.name));
-            else sendWritten();
-            return;
+            if (!refresh && commands !== null) continue;
+            return typed ? run(current, typed) : sendWritten();
           }
-          const markup = editor.current.value();
-          doneWith(editor.current);
-          setOffered([]);
-          if (!(await onRunCommand(invocation.command.name, invocation.text).catch(() => false))) writeAgain(markup);
-        } finally {
-          running.current = false;
+          running.current = true;
+          try {
+            doneWith(current);
+            setOffered([]);
+            if (!(await onRunCommand(invocation.command.name, invocation.text).catch(() => false))) writeAgain(markup);
+          } finally {
+            running.current = false;
+          }
+          return;
         }
       })();
       return;
