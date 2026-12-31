@@ -2731,22 +2731,40 @@ describe("Slash commands", () => {
     expect(input).toHaveValue("");
   });
 
-  it("sends what a send became while the commands waited, rather than what waited", async () => {
-    const { onSend, onRunCommand, input, user } = await showComposer({ servedCommands: [DEPLOY_COMMAND] });
+  it.each([
+    { draft: "hello there", refresh: false },
+    { draft: "/mute #design", refresh: false },
+    { draft: "hello there", refresh: true },
+    { draft: "/mute #design", refresh: true },
+  ])("dispatches the edited draft $draft after a bot lookup (refresh=$refresh)", async ({ draft, refresh }) => {
+    const onCommand = vi.fn<CommandRunner>(async () => true);
+    const { onSend, onRunCommand, input, user } = await showComposer({ servedCommands: [DEPLOY_COMMAND], onCommand });
     let answer!: (response: Response) => void;
     const arrived = new Promise<Response>((resolve) => (answer = resolve));
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (request) => {
+    const lookup = vi.spyOn(globalThis, "fetch").mockImplementation(async (request) => {
       if (String(request).endsWith("/api/account/commands")) return await arrived;
       throw new Error(`Unexpected request for ${String(request)}`);
     });
-    await user.type(input, "/deploy");
+    if (refresh) {
+      lookup.mockResolvedValueOnce(Response.json({ commands: [RESTART_COMMAND], subscriptions: [] } satisfies Commands));
+      await user.type(input, "/");
+      await screen.findByRole("listbox", { name: "Commands" });
+      await user.type(input, "deploy");
+    } else {
+      await user.type(input, "/deploy");
+    }
     await user.keyboard("{Enter}");
-    // Written over while the commands were on their way: what's written by then is what goes, as a
-    // message, and the slash that waited is gone with it.
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledTimes(refresh ? 2 : 1));
     await user.clear(input);
-    await user.type(input, "hello there");
+    await user.type(input, draft);
     act(() => answer(Response.json({ commands: [DEPLOY_COMMAND], subscriptions: [] } satisfies Commands)));
-    await vi.waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("<p>hello there</p>", false));
+    if (draft === "hello there") {
+      await vi.waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("<p>hello there</p>", false));
+      expect(onCommand).not.toHaveBeenCalled();
+    } else {
+      await vi.waitFor(() => expect(onCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ typed: { name: "mute", argument: "#design" } }), expect.any(Function)));
+      expect(onSend).not.toHaveBeenCalled();
+    }
     expect(onRunCommand).not.toHaveBeenCalled();
     expect(input).toHaveValue("");
   });
