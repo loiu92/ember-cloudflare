@@ -676,6 +676,7 @@ async function changeRole(request: Request, env: Env, userId: UserId): Promise<R
   if (person === "forbidden") return problem(403, "Only administrators can change people's roles");
   if (person === "not found") return problem(404, "Not found");
   if (!change) return problem(400, "Expected a role");
+  if (person === "guest") return problem(403, "A guest with a temporary stay can't be an administrator");
   if (person === "own role") return problem(403, "Administrators can't change their own role");
   if (person === "bot") return problem(403, "Bots' roles can't be changed");
   return json({ user: person } satisfies ChangedPerson);

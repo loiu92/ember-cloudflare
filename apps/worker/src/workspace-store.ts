@@ -4941,6 +4941,13 @@ export class WorkspaceStore {
     return (await this.db.all(ACTIVE_ADMINISTRATOR, userId)).length > 0;
   }
 
+  /** A guest promoted before stay restrictions cannot take over when the last permanent admin leaves. */
+  async permanentAdministratorIds(): Promise<UserId[]> {
+    return userIdsOf(await this.db.all<UserIdRow>(
+      `${ACTIVE_ADMINISTRATORS} AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE guest_stays.user_id = users.id)`,
+    ));
+  }
+
   /** The active administrators' ids. */
   async administratorIds(): Promise<UserId[]> {
     return userIdsOf(await this.db.all<UserIdRow>(ACTIVE_ADMINISTRATORS));

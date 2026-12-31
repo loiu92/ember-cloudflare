@@ -125,6 +125,25 @@ const revoked = () => vi.waitFor(async () => expect(await workspaceSql("SELECT *
 beforeEach(freshDeploy);
 
 describe("Adding a guest", () => {
+  it("refuses guest promotion and protects the last permanent administrator even with a legacy guest administrator", async () => {
+    const host = await setUp();
+    const { id: room } = await createRoom("Designers", { closedTo: [host.user.id] });
+    const { userId } = await addGuest(host, room, "Pat");
+    const headers = { Cookie: host.cookie };
+    const promote = await api(`/api/account/users/${userId}`, { method: "PATCH", headers, body: JSON.stringify({ role: "administrator" }) });
+    expect(promote.status).toBe(403);
+    expect((await listedAs(host, userId))?.role).toBe("member");
+
+    // Simulate a guest promoted before the restriction was introduced.
+    await workspaceSql("UPDATE users SET role = 1 WHERE id = ?", userId);
+    const deletion = await api("/api/users/me", { method: "DELETE", headers, body: JSON.stringify({ currentPassword: ada.password }) });
+    expect(deletion.status).toBe(409);
+    await expire(userId);
+    await runAlarm();
+    expect(await signedIn(host)).toBe(true);
+    expect((await listedAs(host, host.user.id))?.role).toBe("administrator");
+  });
+
   it("refuses all three guest mutations queued behind the room creator's demotion", async () => {
     const host = await setUp();
     const creator = await signIn("Grace");

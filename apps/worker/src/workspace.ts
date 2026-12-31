@@ -5151,7 +5151,7 @@ export class Workspace extends DurableObject<Env> {
     credentials: Credentials,
     userId: UserId,
     role: PersonRole | null,
-  ): Promise<DirectoryUser | "forbidden" | "not found" | "own role" | "bot" | null> {
+  ): Promise<DirectoryUser | "forbidden" | "not found" | "own role" | "bot" | "guest" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.oneAtATime(async () => {
@@ -5161,6 +5161,8 @@ export class Workspace extends DurableObject<Env> {
       if (role === null) return this.directoryUser(person);
       if (userId === user.id) return "own role";
       if (person.role === "bot") return "bot";
+      // A stay can expire independently of role changes and leave the workspace without an administrator.
+      if (role === "administrator" && await this.store.guestStayOf(userId)) return "guest";
       // Only what differs is written.
       if (role === person.role) return this.directoryUser(person);
 
@@ -5315,7 +5317,7 @@ export class Workspace extends DurableObject<Env> {
 
   /** Whether `userId` is the only administrator, whom the account can't do without. */
   private async isOnlyAdministrator(userId: UserId): Promise<boolean> {
-    const administrators = await this.store.administratorIds();
+    const administrators = await this.store.permanentAdministratorIds();
     return administrators.length === 1 && administrators[0] === userId;
   }
 
