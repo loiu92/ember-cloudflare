@@ -383,7 +383,7 @@ describe("Pick the AI agent in a room's conversation", () => {
       await plan(LISTENER_IN, "room", "bot"),
       await plan(ROOM_TO_CHANGE, "room", "user"),
       await plan(ROOMS_FOR_USER, "user"),
-      await plan(MESSAGE_BOTS, "room", "user", "[]", 1),
+      await plan(MESSAGE_BOTS, "room", "user", "[]", 1, 0),
       await plan(ROOMS_LISTENED),
       await plan(ROOMS_LISTENED_BY, "bot"),
     ];

@@ -162,6 +162,12 @@ export { MAX_COMMAND_NAME_LENGTH, commandNameOf };
 /** The longest description a command can have. */
 export const MAX_COMMAND_DESCRIPTION_LENGTH = 200;
 
+/** Room commands and aliases take precedence over bots in the composer. */
+const BUILT_IN_COMMANDS = new Set([
+  "darkmode", "dm", "hang", "invite", "leave", "msg", "mute", "remove", "rename",
+  "search", "shortcuts", "shrug", "snippet", "kick", "huddle",
+]);
+
 /** Why a command's name is refused: letters, numbers, dashes and underscores, one case. */
 export const COMMAND_NAME_REFUSED = "A command's name is letters, numbers, dashes and underscores";
 
@@ -217,6 +223,7 @@ export function parseNewCommand(data: unknown): NewCommand | string {
   if (typeof name !== "string") return "Name must be text";
   const kept = commandNameOf(name);
   if (!kept) return COMMAND_NAME_REFUSED;
+  if (BUILT_IN_COMMANDS.has(kept)) return "That name is a built-in command";
   if (description === undefined) return { botId, name: kept };
   if (typeof description !== "string") return "Description must be text";
   const trimmed = description.trim();

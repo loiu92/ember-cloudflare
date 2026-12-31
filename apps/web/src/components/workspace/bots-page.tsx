@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { RoomIconName, SidebarRoom } from "@ember/protocol";
 import { botMessagesPath, botSlackPath, type Bot, type BotRoom, type Command, type Commands } from "@ember/protocol/bots";
 import type { RoomId, UserId } from "@ember/protocol";
@@ -100,13 +100,16 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
 
   const listed = bots && listedNow(bots, people);
   // Reads the commands again, as saving one, taking one away or ticking a room changes them.
+  const refresh = useRef(0);
   const commandsChanged = useCallback(() => {
+    const request = ++refresh.current;
     fetchCommands().then(
       (loaded) => {
+        if (request !== refresh.current) return;
         setCommands(loaded);
         setCommandsError(null);
       },
-      (error: unknown) => !isSignedOut(error) && setCommandsError(error),
+      (error: unknown) => request === refresh.current && !isSignedOut(error) && setCommandsError(error),
     );
   }, []);
 
@@ -231,7 +234,7 @@ function BotItem({ bot, commands, onChanged, icons }: { bot: Bot; commands: Comm
       {open && (
         <ul id={roomsId} aria-label={`Rooms for ${bot.name}`} className="flex flex-col rounded-[10px] border bg-background">
           {bot.rooms.map((room) => (
-            <RoomItem key={room.id} room={room} icon={icons.get(room.id) ?? null} bot={bot} startsOpen={bot.rooms.length === 1} listening={itsRooms.has(room.id)} onTick={ticked} />
+            <RoomItem key={room.id} room={room} icon={icons.get(room.id) ?? null} bot={bot} startsOpen={bot.rooms.length === 1} listening={commands && itsRooms.has(room.id)} onTick={ticked} />
           ))}
         </ul>
       )}
@@ -245,7 +248,7 @@ function BotItem({ bot, commands, onChanged, icons }: { bot: Bot; commands: Comm
  * post to the room as `bot`, and its Slack-compatible webhook, in a group named for the room. A bot's only
  * room starts open, as there's no other to choose.
  */
-function RoomItem({ room, icon, bot, startsOpen, listening, onTick }: { room: BotRoom; icon: RoomIconName | null; bot: Bot; startsOpen: boolean; listening: boolean; onTick: (roomId: RoomId, subscribed: boolean) => void }) {
+function RoomItem({ room, icon, bot, startsOpen, listening, onTick }: { room: BotRoom; icon: RoomIconName | null; bot: Bot; startsOpen: boolean; listening: boolean | null; onTick: (roomId: RoomId, subscribed: boolean) => void }) {
   const [open, setOpen] = useState(startsOpen);
   const commandsId = useId();
   return (
@@ -267,7 +270,8 @@ function RoomItem({ room, icon, bot, startsOpen, listening, onTick }: { room: Bo
       <label className="flex min-h-[24px] cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted touch:min-h-11">
         <input
           type="checkbox"
-          checked={listening}
+          disabled={listening === null}
+          checked={listening ?? false}
           onChange={(event) => onTick(room.id, event.target.checked)}
           className="m-0 size-4 flex-none cursor-pointer accent-foreground"
         />

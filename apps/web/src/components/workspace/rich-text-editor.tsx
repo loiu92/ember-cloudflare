@@ -14,7 +14,7 @@ import { useEffect, useEffectEvent, useImperativeHandle, useRef, type Ref } from
 import { roomIconUrl } from "@/components/icons/room-icon";
 import type { RoomCard, Rooms } from "@/hooks/use-rooms";
 import { sameFormat, type FormattingCommand, type LinkDraft, type TextFormat } from "@/lib/formatting";
-import type { SlashCommand } from "@/lib/slash-commands";
+
 import { registerLineStyles } from "./line-styles";
 import { $applyFormatting, $formatOf, $linkDraft, $unlink, linkText, startNewBlock, type FormattedEditor } from "./text-formatting";
 import "./rich-text-editor.css";
@@ -153,20 +153,22 @@ function roomPrompt(above: boolean): LexxyPrompt {
   return lexxyPrompt({ trigger: "#", name: "room", "supports-space-in-searches": "", "empty-results": "No matches" }, above);
 }
 
+type CommandOption = { name: string; usage: string; description: string };
+
 /**
  * The / prompt, Slack's shortcuts: a / that starts the message lists `commands`, those whose names start
  * a word with what follows the /, each with what it takes and what it does, above the text, as Slack's
  * list is. Picking one, with Enter, Tab or a click, writes its name after the /, and a space, while a
  * space typed ends the name as it's written.
  */
-function commandPrompt(commands: readonly SlashCommand[]): LexxyPrompt {
+function commandPrompt(commands: readonly CommandOption[]): LexxyPrompt {
   const prompt = lexxyPrompt({ trigger: "/", name: "command", "only-at": "^", "insert-editable-text": "", "empty-results": "No matching commands" }, true);
   offerCommands(prompt, commands);
   return prompt;
 }
 
 /** Has the / prompt list `commands` from the next time it opens its list or narrows it, as `offerRooms` has the # prompt list rooms. */
-function offerCommands(prompt: LexxyPrompt, commands: readonly SlashCommand[]) {
+function offerCommands(prompt: LexxyPrompt, commands: readonly CommandOption[]) {
   const items = commands.map(commandItem);
   prompt.replaceChildren(...items);
   if (prompt.source) prompt.source.inlinePromptItemElements = items;
@@ -214,7 +216,7 @@ function roomPromptItem(room: RoomCard): HTMLElement {
 }
 
 /** A command as the / prompt lists it: its name and what it takes, over what it does. */
-function commandItem({ name, usage, description }: SlashCommand): HTMLElement {
+function commandItem({ name, usage, description }: CommandOption): HTMLElement {
   const row = document.createElement("span");
   row.className = "command";
   row.dataset.command = name;
@@ -599,7 +601,7 @@ interface Props {
   /** Whether the people @ lists, and the rooms # does, show above the text even where there's room below it; # reads it as it opens. */
   mentionsAbove?: boolean;
   /** The commands a message can start with, which a / at its start lists, following them as they change. Without them, as it opens, / is just /. */
-  commands?: readonly SlashCommand[];
+  commands?: readonly CommandOption[];
   /**
    * Whether it takes focus once it's ready, with the cursor after what's written. A function is asked
    * then, since it may be ready only after you've moved on.
@@ -856,7 +858,12 @@ export default function RichTextEditor({
   // The / prompt lists the commands there are now, as their names tell.
   const commandNames = commands?.map(({ name }) => name).join(" ") ?? "";
   useEffect(() => {
-    if (commandsPrompt.current && commands?.length) offerCommands(commandsPrompt.current, commands);
+    const prompt = commandsPrompt.current;
+    if (!prompt || !commands?.length) return;
+    offerCommands(prompt, commands);
+    if (prompt.popoverElement?.classList.contains(LIST_SHOWN)) {
+      editor.current?.dispatchEvent(new CustomEvent("lexxy:change", { detail: LOOK_AGAIN }));
+    }
   }, [commandNames]);
 
   // Lexxy copies its label and placeholder to its contenteditable only as it connects.

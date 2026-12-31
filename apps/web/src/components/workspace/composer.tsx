@@ -720,6 +720,12 @@ export function Composer({
     );
     return asking.current;
   };
+  // In rooms Lexxy owns the slash prompt, including keyboard selection. Composers without
+  // built-ins use the standalone bot list instead.
+  const nativeCommands = onCommand && builtIns?.length ? [
+    ...builtIns,
+    ...(commands ?? []).map(({ name, description, bot }) => ({ name, usage: "", description: description || bot.name })),
+  ] : undefined;
   // What the menu of commands shows: those `fragment` starts, and the one it highlights, which Enter and
   // the arrows move among. Empty once nothing matches, so a slash that's no command is sent as written.
   const [offered, setOffered] = useState<Command[]>([]);
@@ -736,7 +742,7 @@ export function Composer({
     const fragment = body !== null && onRunCommand !== undefined ? commandFragmentOf(writtenBody(body).plainText) : null;
     if (fragment === null) return setOffered([]);
     needCommands();
-    setOffered(commands ? commandsMatching(commands, fragment) : []);
+    setOffered(!nativeCommands && commands ? commandsMatching(commands, fragment) : []);
     setHighlighted(0);
   };
 
@@ -781,7 +787,7 @@ export function Composer({
   // What's written when the commands arrive was typed before there were any to match, so the menu is
   // looked for once more, as the next keystroke would.
   useEffect(() => {
-    if (commands === null || !editor.current || editor.current.isBlank()) return;
+    if (nativeCommands || commands === null || !editor.current || editor.current.isBlank()) return;
     const fragment = commandFragmentOf(writtenBody(editor.current.value()).plainText);
     if (fragment !== null) setOffered(commandsMatching(commands, fragment));
   }, [commands]);
@@ -895,10 +901,15 @@ export function Composer({
     written.focus();
   };
 
-  // Completes the command picked from the menu, as the people to mention are completed: what's written
-  // becomes it, with a space after it for what it's to be told, and the change closes the menu, since
-  // its name is typed whole then.
-  const pickedCommand = (command: Command) => editor.current?.replace(`<p>/${command.name} </p>`);
+  // Complete only the leading name, keeping any arguments and later paragraphs intact.
+  const pickedCommand = (command: Command) => {
+    const written = editor.current;
+    if (!written) return;
+    const markup = written.value();
+    written.replace(markup.replace(/^(?:<[^>]+>)*\/[a-z0-9_-]*/i, (prefix) =>
+      prefix.slice(0, prefix.lastIndexOf("/") + 1) + command.name + (/^\s/.test(markup.slice(prefix.length)) ? "" : " "),
+    ));
+  };
 
   // This render's send, for a message that waits on its room's counts or its writer's say, so that the
   // files picked by then go with it.
@@ -1301,7 +1312,7 @@ export function Composer({
                     usage?.name === "invite" || usage?.name === "msg" ? mentionPromptSrc(null) : mentionPromptSrc(roomId, threadId === undefined && !direct)
                   }
                   rooms={rooms}
-                  commands={onCommand && builtIns}
+                  commands={nativeCommands}
                   // Under the text on touch screens are the keyboard and the home indicator.
                   mentionsAbove={mentionsAbove || hasTouchKeyboard()}
                   // Opened again, it leaves focus where it is, with whatever is in front of it now.
