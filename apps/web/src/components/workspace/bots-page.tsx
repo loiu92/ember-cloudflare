@@ -77,9 +77,11 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
   const icons = useMemo(() => iconsOf(rooms), [rooms]);
   const { failed } = useAdministratorsOnly(onFailed);
   useTitle("Chat bots");
+  const refresh = useRef(0);
 
   useEffect(() => {
     let stopped = false;
+    const request = refresh.current;
     fetchBots().then(
       (bots) => !stopped && setBots(bots),
       (error: unknown) => {
@@ -88,11 +90,11 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
       },
     );
     fetchCommands().then(
-      (loaded) => !stopped && setCommands(loaded),
+      (loaded) => !stopped && request === refresh.current && setCommands(loaded),
       (error: unknown) => {
         // The addresses below work without them, so why they didn't come is said under the list, as a
         // session that's ended goes to sign in.
-        if (!stopped) isSignedOut(error) ? failed(error) : setCommandsError(error);
+        if (!stopped && request === refresh.current) isSignedOut(error) ? failed(error) : setCommandsError(error);
       },
     );
     return () => void (stopped = true);
@@ -100,7 +102,6 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
 
   const listed = bots && listedNow(bots, people);
   // Reads the commands again, as saving one, taking one away or ticking a room changes them.
-  const refresh = useRef(0);
   const commandsChanged = useCallback(() => {
     const request = ++refresh.current;
     fetchCommands().then(

@@ -356,6 +356,31 @@ describe("Slash commands", () => {
     });
   }
 
+  it("keeps a registered command when the initial read arrives last", async () => {
+    let resolve!: (response: Response) => void;
+    const initial = new Promise<Response>((done) => (resolve = done));
+    const mock = serveCommands();
+    const route = mock.getMockImplementation()!;
+    let first = true;
+    mock.mockImplementation(async (input, init) => {
+      if (first && String(input) === "/api/account/commands" && (init?.method ?? "GET") === "GET") {
+        first = false;
+        return initial;
+      }
+      return route(input, init);
+    });
+    showPage();
+    const [build] = await listed(2);
+    await userEvent.click(within(build!).getByRole("button", { name: "Build Bot" }));
+    const section = within(build!).getByRole("region", { name: "Commands" });
+    await userEvent.type(within(section).getByRole("textbox", { name: "A command's name for Build Bot" }), "/restart");
+    await userEvent.click(within(section).getByRole("button", { name: "Register" }));
+    await within(section).findByRole("button", { name: "Forget /restart" });
+    expect(first).toBe(false);
+    await act(async () => resolve(Response.json(NO_COMMANDS)));
+    expect(within(section).getByRole("button", { name: "Forget /restart" })).toBeInTheDocument();
+  });
+
   it("lists the commands a bot answers, and registers another for it, which the page then lists", async () => {
     serveCommands();
     showPage();
