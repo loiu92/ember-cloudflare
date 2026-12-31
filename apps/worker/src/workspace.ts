@@ -2527,7 +2527,7 @@ export class Workspace extends DurableObject<Env> {
       // each deactivation reaches is asked of the rooms they're still in, and the announcing after holds
       // nobody out whose room held them, as the asking once they were out would.
       const off = assistant === null && account.assistant !== null;
-      const reaches = off ? await this.reachOf([ASSISTANT_ID, ...(await this.store.agentEntries()).map(({ id }) => id)]) : null;
+      const reaches = off ? await this.store.stayGuestsBeyondEach([ASSISTANT_ID, ...(await this.store.agentEntries()).map(({ id }) => id)], Date.now()) : null;
       const changed = await this.saveAccount({ ...account, assistant }, (now) => (assistant ? this.store.turnOnAssistant(assistant, now) : this.store.turnOffAssistant(now)));
       if (reaches) {
         await this.publishPerson(ASSISTANT_ID, reaches.get(ASSISTANT_ID));
@@ -3962,16 +3962,6 @@ export class Workspace extends DurableObject<Env> {
     const frame: WorkspaceServerFrame = { type: "user.updated", user: await this.directoryUser(person) };
     if (person.keptFor === "admin-dms") this.tell(await this.store.administratorIds(), frame);
     else await this.announce(frame.user, beyond);
-  }
-
-  /**
-   * Whom a listing of each of `userIds` may reach now, which a change about to take them out of their
-   * rooms asks first: once the rooms have none of them in it, the asking would hold every guest of one
-   * room out, whose tab would keep whoever it shows as they were.
-   */
-  private async reachOf(userIds: UserId[]): Promise<Map<UserId, UserId[]>> {
-    const now = Date.now();
-    return new Map(await Promise.all(userIds.map(async (userId) => [userId, await this.store.stayGuestsBeyond(userId, now)] as const)));
   }
 
   /**

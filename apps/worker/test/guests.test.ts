@@ -1,6 +1,7 @@
 import { ASSISTANT_ID, type Directory, type DirectoryUser, type Me, type RoomGuest, type RoomId, type RoomSettings, CloseCode } from "@ember/protocol";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { NewWorkspace } from "@ember/protocol";
+import type { WorkspaceStore } from "../src/workspace-store";
 import { runInDurableObject } from "cloudflare:test";
 import {
   api,
@@ -125,6 +126,25 @@ const revoked = () => vi.waitFor(async () => expect(await workspaceSql("SELECT *
 beforeEach(freshDeploy);
 
 describe("Adding a guest", () => {
+  it("reads guest exclusions for a room member and twenty agents in one query", async () => {
+    const host = await setUp();
+    const { id: room } = await createRoom("Designers", { closedTo: [host.user.id] });
+    const { userId } = await addGuest(host, room, "Pat");
+    const agents = Array.from({ length: 20 }, (_, index) => "agent" + index);
+    await runInDurableObject(workspaceStub(), async (workspace) => {
+      const { store } = workspace as unknown as { store: WorkspaceStore };
+      const read = vi.spyOn(store["db"], "all");
+      try {
+        const exclusions = await store.stayGuestsBeyondEach([host.user.id, ...agents], Date.now());
+        expect(read).toHaveBeenCalledOnce();
+        expect(exclusions.get(host.user.id)).toEqual([]);
+        for (const agent of agents) expect(exclusions.get(agent)).toEqual([userId]);
+      } finally {
+        read.mockRestore();
+      }
+    });
+  });
+
   it("refuses guest promotion and protects the last permanent administrator even with a legacy guest administrator", async () => {
     const host = await setUp();
     const { id: room } = await createRoom("Designers", { closedTo: [host.user.id] });

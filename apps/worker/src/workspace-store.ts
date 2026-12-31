@@ -5690,16 +5690,24 @@ export class WorkspaceStore {
    * a guest's room is none of theirs to hear, names of people included.
    */
   async stayGuestsBeyond(userId: UserId, now: number): Promise<UserId[]> {
-    const rows = await this.db.all<{ user_id: UserId }>(
-      `SELECT guest_stays.user_id FROM guest_stays JOIN users ON users.id = guest_stays.user_id
-       WHERE users.status = ${ACTIVE} AND guest_stays.user_id <> ?
-         AND (guest_stays.until_at <= ?
-           OR NOT EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = guest_stays.room_id AND memberships.user_id = ?))`,
-      userId,
+    return (await this.stayGuestsBeyondEach([userId], now)).get(userId)!;
+  }
+
+  /** Capture all exclusions before deactivation removes memberships, with one query even at the agent limit. */
+  async stayGuestsBeyondEach(userIds: UserId[], now: number): Promise<Map<UserId, UserId[]>> {
+    const beyond = new Map<UserId, UserId[]>();
+    for (const id of userIds) beyond.set(id, []);
+    const rows = await this.db.all<{ listed: UserId; guest: UserId }>(
+      `SELECT listed.value AS listed, guest_stays.user_id AS guest
+       FROM guest_stays JOIN users ON users.id = guest_stays.user_id CROSS JOIN json_each(?1) AS listed
+       WHERE users.status = ${ACTIVE} AND guest_stays.user_id <> listed.value
+         AND (guest_stays.until_at <= ?2
+           OR NOT EXISTS (SELECT 1 FROM memberships WHERE memberships.room_id = guest_stays.room_id AND memberships.user_id = listed.value))`,
+      JSON.stringify([...beyond.keys()]),
       now,
-      userId,
     );
-    return rows.map((row) => row.user_id);
+    for (const { listed, guest } of rows) beyond.get(listed)!.push(guest);
+    return beyond;
   }
 
   /**
