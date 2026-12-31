@@ -1520,16 +1520,20 @@ describe("Apps on your profile", () => {
   });
 });
 describe("Your mood", () => {
-  it("fills the Emoji from the picker, which offers the mood's emojis by name", async () => {
+  it.each([
+    ["Rocket", "🚀"],
+    ["Party popper", "🎉"],
+  ])("fills the mood emoji from the picker when %s is chosen", async (name, emoji) => {
     const { user } = showPage();
     await loaded();
     await user.click(screen.getByRole("button", { name: "Pick the mood's emoji" }));
-    await user.click(screen.getByRole("option", { name: "Rocket" }));
-    expect(field("Emoji")).toHaveValue("🚀");
+    await user.click(screen.getByRole("option", { name }));
+    expect(field("Emoji")).toHaveValue(emoji);
+    expect(field("Emoji")).toHaveFocus();
     // The picker closes once one is picked, and any emoji can still be typed over it.
-    expect(screen.queryByRole("option", { name: "Rocket" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("option", { name })).not.toBeInTheDocument();
     await user.type(field("Emoji"), "🥳");
-    expect(field("Emoji")).toHaveValue("🚀🥳");
+    expect(field("Emoji")).toHaveValue(emoji + "🥳");
   });
 
   it("wears an emoji and a few words beside your name, until the Clear-at menu says, with the notice ✓", async () => {

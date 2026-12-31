@@ -2,10 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Emoji } from "@/components/icons/iconoir";
 import { cn } from "@/lib/utils";
 
-/**
- * Opens a small grid of emojis to pick from: the one the mood's emoji and a custom reaction share, so
- * both offer the same emojis to tap, beside the field that still takes any emoji typed or pasted.
- */
+/** Offers named emojis alongside a field that also accepts typed or pasted emoji. */
 export function EmojiPicker({
   emojis,
   onPick,
