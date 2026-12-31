@@ -9,6 +9,7 @@ import {
   type LexicalNode,
   type RangeSelection,
 } from "@37signals/lexxy";
+import { endsCommandName } from "@ember/protocol";
 import { MENTION_CONTENT_TYPE, OPENGRAPH_EMBED_CONTENT_TYPE, ROOM_MENTION_CONTENT_TYPE, roomMentionContent } from "@ember/richtext/dom";
 import { useEffect, useEffectEvent, useImperativeHandle, useRef, type Ref } from "react";
 import { roomIconUrl } from "@/components/icons/room-icon";
@@ -372,9 +373,6 @@ function shownCommands(lexxy: LexxyEditor): HTMLElement | null {
   const list = lexxy.querySelector<LexxyPrompt>('lexxy-prompt[name="command"]')?.popoverElement;
   return list?.classList.contains(LIST_SHOWN) ? list : null;
 }
-
-/** Whether `typed` can't be part of a command's name, which is letters alone, as a space ends it. */
-const endsCommandName = (typed: string) => /[^a-z]/i.test(typed);
 
 /** Closes the prompt's list that shows, as Escape does, which is the only way Lexxy has. */
 const closePrompt = (lexxy: LexxyEditor) => lexxy.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));

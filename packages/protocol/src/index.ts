@@ -2700,8 +2700,8 @@ export const MAX_BIO_LENGTH = 200;
 export const MAX_USER_NAME_LENGTH = 100;
 /** The longest name a slash command can have, where Slack's is 32. */
 export const MAX_COMMAND_NAME_LENGTH = 32;
-/** What a command's name is once it's kept: letters, numbers, dashes and underscores, one case. */
-const COMMAND_NAME = new RegExp(`^[a-z0-9_-]{1,${MAX_COMMAND_NAME_LENGTH}}$`);
+/** The slash prompt stays open for any part of a command name, including the empty prefix. */
+export const endsCommandName = (typed: string) => /[^a-z0-9_-]/i.test(typed);
 
 /**
  * A command's name as it's kept: without the leading "/" typing it has, and lowercased, as Slack keeps
@@ -2710,7 +2710,7 @@ const COMMAND_NAME = new RegExp(`^[a-z0-9_-]{1,${MAX_COMMAND_NAME_LENGTH}}$`);
  */
 export function commandNameOf(given: string): string | null {
   const name = given.trim().replace(/^\//, "").toLowerCase();
-  return COMMAND_NAME.test(name) ? name : null;
+  return name.length > 0 && name.length <= MAX_COMMAND_NAME_LENGTH && !endsCommandName(name) ? name : null;
 }
 /** No deliverable address is longer (RFC 5321's path limit). */
 export const MAX_EMAIL_ADDRESS_LENGTH = 254;
