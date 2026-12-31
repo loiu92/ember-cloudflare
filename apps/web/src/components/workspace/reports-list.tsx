@@ -243,6 +243,7 @@ function Subject({ report }: { report: Report }) {
           <p className={NOTE}>{DELETED_WITH_ACCOUNT.person}</p>
         ) : (
           <>
+            {person.mood && <p className="wrap-anywhere whitespace-pre-wrap">Mood: {person.mood.emoji} {person.mood.text}</p>}
             {person.bio ? <p className="wrap-anywhere whitespace-pre-wrap">{person.bio}</p> : <p className={NOTE}>No bio</p>}
             {person.website && (
               // The whole address, scheme and all, as it's being judged.

@@ -1520,6 +1520,19 @@ describe("Apps on your profile", () => {
   });
 });
 describe("Your mood", () => {
+  it("dismisses the emoji picker with Escape without discarding the mood draft", async () => {
+    const { user } = showPage();
+    await loaded();
+    await user.type(field("Words"), "Pairing");
+    const trigger = screen.getByRole("button", { name: "Pick the mood's emoji" });
+    await user.click(trigger);
+    expect(screen.getByRole("option", { name: "Rocket" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(trigger).toHaveFocus());
+    expect(screen.queryByRole("option", { name: "Rocket" })).not.toBeInTheDocument();
+    expect(field("Words")).toHaveValue("Pairing");
+  });
+
   it.each([
     ["Rocket", "🚀"],
     ["Party popper", "🎉"],

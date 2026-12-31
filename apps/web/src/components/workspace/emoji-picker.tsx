@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Emoji } from "@/components/icons/iconoir";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
 
 /** Offers named emojis alongside a field that also accepts typed or pasted emoji. */
@@ -17,63 +18,54 @@ export function EmojiPicker({
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const gone = (event: PointerEvent) => {
-      if (!box.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("pointerdown", gone);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", gone);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open]);
+  const picked = useRef(false);
   return (
-    <div ref={box} className="relative">
-      <button
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger
         type="button"
         aria-label={label}
         aria-expanded={open}
         aria-haspopup="listbox"
         disabled={disabled}
         className={cn(
-          "flex size-9 shrink-0 items-center justify-center rounded-[9px] border border-border bg-background text-muted-foreground hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground",
+          "flex size-9 shrink-0 touch:size-11 items-center justify-center rounded-[9px] border border-border bg-background text-muted-foreground hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground",
           disabled && "opacity-50",
         )}
-        onClick={() => setOpen((was) => !was)}
       >
         <Emoji className="size-4" />
-      </button>
-      {open && (
-        <div
-          role="listbox"
-          aria-label={label}
-          className="absolute bottom-full left-0 z-20 mb-2 grid w-[17.5rem] grid-cols-8 gap-[2px] rounded-[10px] border bg-surface p-2 shadow-lg"
-        >
-          {emojis.map(([emoji, name]) => (
-            <button
-              key={name}
-              type="button"
-              role="option"
-              aria-label={name}
-              aria-selected={false}
-              title={name}
-              className="rounded-md p-1 text-xl leading-none hover:bg-hover"
-              onClick={() => {
-                onPick(emoji);
-                setOpen(false);
-              }}
-            >
-              {emoji}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
+      </PopoverTrigger>
+      <PopoverContent
+        role="listbox"
+        aria-label={label}
+        side="top"
+        align="end"
+        collisionPadding={8}
+        onCloseAutoFocus={(event) => {
+          // A selection already moved focus to the emoji field.
+          if (picked.current) event.preventDefault();
+          picked.current = false;
+        }}
+        className="grid max-h-[var(--radix-popover-content-available-height)] w-[17.5rem] max-w-[calc(100vw-1rem)] grid-cols-8 gap-[2px] overflow-y-auto rounded-[10px] bg-surface p-2 shadow-lg touch:grid-cols-5"
+      >
+        {emojis.map(([emoji, name]) => (
+          <button
+            key={name}
+            type="button"
+            role="option"
+            aria-label={name}
+            aria-selected={false}
+            title={name}
+            className="rounded-md p-1 text-xl leading-none hover:bg-hover touch:min-h-11"
+            onClick={() => {
+              picked.current = true;
+              onPick(emoji);
+              setOpen(false);
+            }}
+          >
+            {emoji}
+          </button>
+        ))}
+      </PopoverContent>
+    </Popover>
   );
 }

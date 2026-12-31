@@ -46,6 +46,11 @@ describe("AI agents someone can ask", () => {
     expect(asListed(grace, listed("grace")).username).toBeUndefined();
   });
 
+  it("clears a fetched mood when a directory update omits it", () => {
+    const grace = listed("grace", { mood: { emoji: "📣", text: "Here", clearAt: null } });
+    expect(asListed(grace, listed("grace")).mood).toBeUndefined();
+  });
+
   it("takes someone's website as the directory lists it, which it leaves out once they've taken theirs away", () => {
     const grace = listed("grace", { website: "https://grace.example" });
     expect(asListed(grace, listed("grace", { website: "https://grace.example/navy" })).website).toBe("https://grace.example/navy");

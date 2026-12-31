@@ -203,7 +203,8 @@ describe("Delete my account", () => {
     });
     expect(row.deleted_at).toBe(row.updated_at);
     const listing = await listed(administrator, member.user.id);
-    expect(listing).toMatchObject({ id: member.user.id, name: DELETED_PERSON_NAME, bio: null, mood: null, role: "member", status: "deactivated" });
+    expect(listing).toMatchObject({ id: member.user.id, name: DELETED_PERSON_NAME, bio: null, role: "member", status: "deactivated" });
+    expect(listing).not.toHaveProperty("mood");
     expect(listing).not.toHaveProperty("username");
     expect(listing).not.toHaveProperty("website");
     // R2 deletes the avatar they had.

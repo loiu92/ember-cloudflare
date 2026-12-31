@@ -4722,8 +4722,12 @@ export class Workspace extends DurableObject<Env> {
     if (userId === user.id) return "yourself";
     const [person] = (await this.isListedTo(userId, user.id)) ? await this.store.directoryEntries([userId]) : [];
     if (person?.status !== "active") return "not found";
-    const { id, name, bio, website } = person;
-    const subject: ReportSubject = { kind: "person", person: { id, name, bio, ...(website !== null && { website }) } };
+    const { id, name, bio, website, mood } = person;
+    const visible = mood && (mood.clearAt === null || Date.parse(mood.clearAt) > Date.now());
+    const subject: ReportSubject = {
+      kind: "person",
+      person: { id, name, bio, ...(website !== null && { website }), ...(visible && { mood: { emoji: mood.emoji, text: mood.text } }) },
+    };
     const kept = await this.keepReport(user, { ...report, id: sortableId(), reporterId: user.id, subjectId: person.id, subject, createdAt: new Date().toISOString() }, person.name);
     return kept ? "reported" : "not found";
   }

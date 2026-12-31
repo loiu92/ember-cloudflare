@@ -71,6 +71,8 @@ export interface ReportedPerson {
   id: UserId;
   name: string;
   bio: string | null;
+  /** What was visible when reported, even if the mood has since expired. */
+  mood?: { emoji: string; text: string };
   /** Left out while they had none, as in reports from before profiles had one. */
   website?: string;
   /** Set once they deleted their account. */

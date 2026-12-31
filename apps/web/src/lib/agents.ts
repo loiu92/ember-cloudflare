@@ -25,6 +25,7 @@ export const asListed = <P extends DirectoryUser>(person: P, listed: DirectoryUs
   ...person,
   ...listed,
   username: listed.username,
+  mood: listed.mood,
   website: listed.website,
   adminsOnly: listed.adminsOnly,
 });

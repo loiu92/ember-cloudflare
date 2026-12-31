@@ -4286,7 +4286,7 @@ const DELETE_ACCOUNT = `UPDATE users SET name = ?1, status = ${DEACTIVATED}, rol
  * calling them ?1 as `DELETE_ACCOUNT` does. Who reported it, why, when, and how it was handled stay.
  */
 export const CLEAR_REPORTS_OF = `UPDATE reports SET subject = CASE WHEN message_id IS NULL
-    THEN json_set(json_remove(subject, '$.person.website'), '$.person.name', ?1, '$.person.bio', NULL, '$.person.accountDeleted', json('true'))
+    THEN json_set(json_remove(subject, '$.person.website', '$.person.mood'), '$.person.name', ?1, '$.person.bio', NULL, '$.person.accountDeleted', json('true'))
     ELSE json_set(json_remove(subject, '$.message.attachment', '$.message.cards'), '$.message.creator.name', ?1, '$.message.body', '',
       '$.message.plainText', '', '$.message.mentions', json('[]'), '$.message.accountDeleted', json('true'))
   END
