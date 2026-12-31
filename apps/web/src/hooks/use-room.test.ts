@@ -1868,6 +1868,17 @@ describe("Threads", () => {
 });
 
 describe("Running a command", () => {
+  it("requests the newest page before running a command from older history", async () => {
+    const { result } = joinGeneral({ messages: [message("m1")], hasNewer: true });
+    let pending!: Promise<boolean>;
+    act(() => { pending = result.current.runCommand("deploy", "production"); });
+    const sent = socket().sent.filter((frame) => frame.type === "history.around" || frame.type === "command.run");
+    expect(sent.map((frame) => frame.type)).toEqual(["history.around", "command.run"]);
+    const command = socket().sentOfType("command.run")[0]!;
+    socket().receive({ type: "command.ran", commandId: command.commandId as string });
+    await expect(pending).resolves.toBe(true);
+  });
+
   it("returns the command to the composer when the room goes away before answering", async () => {
     const { result, unmount } = joinGeneral();
     const pending = result.current.runCommand("deploy", "production");
