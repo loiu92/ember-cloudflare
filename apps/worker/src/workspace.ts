@@ -6185,6 +6185,11 @@ export class Workspace extends DurableObject<Env> {
    */
   async scheduledWriter(roomId: RoomId, writerId: UserId, authorizedAt?: string): Promise<User | "claimed since" | null> {
     const writer = (await this.store.roomMember(roomId, writerId))?.member ?? null;
+    // The room alarm can run before the workspace has swept an expired guest's membership.
+    if (writer) {
+      const stay = await this.store.guestStayOf(writerId);
+      if (stay && (stay.roomId !== roomId || stay.untilAt <= Date.now())) return null;
+    }
     return writer && authorizedAt !== undefined && (await this.store.claimedSince(writerId, authorizedAt)) ? "claimed since" : writer;
   }
 
@@ -6848,7 +6853,7 @@ export class Workspace extends DurableObject<Env> {
    * and hasn't ended, for whose person has been removed, or null without a valid session. Everyone's
    * workspace sockets hear of it.
    */
-  async extendGuestStay(credentials: Credentials, roomId: RoomId, userId: UserId, until: string): Promise<RoomGuest | "not found" | "forbidden" | "passed" | null> {
+  async extendGuestStay(credentials: Credentials, roomId: RoomId, userId: UserId, until: string): Promise<RoomGuest | "not found" | "forbidden" | "passed" | "not later" | null> {
     const user = await this.authenticate(credentials);
     if (!user) return null;
     return this.oneAtATime(async () => {
@@ -6859,7 +6864,10 @@ export class Workspace extends DurableObject<Env> {
       if (!(untilAt > now)) return "passed";
       // A stay whose time has passed is none to extend, its name free for another guest to take, so
       // extending it would sign one of them in as the other: it answers as one nobody has.
-      if (!(await this.store.extendGuestStay(userId, roomId, untilAt, now))) return "not found";
+      if (!(await this.store.extendGuestStay(userId, roomId, untilAt, now))) {
+        const stay = await this.store.guestStayOf(userId);
+        return stay?.roomId === roomId && stay.untilAt > now && untilAt <= stay.untilAt ? "not later" : "not found";
+      }
       const person = await this.store.person(userId);
       // The alarm lapses the stay when its new end passes, which the next delivery is set for here.
       await this.scheduleDelivery();

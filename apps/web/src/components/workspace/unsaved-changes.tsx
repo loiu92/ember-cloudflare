@@ -40,6 +40,7 @@ interface Props<T> {
    * its form with that, in case it stays: when signing out fails, say.
    */
   onSave: () => Promise<T>;
+  saveDisabled?: boolean;
   /** What the page does instead when it stays after Save, with what was saved: New room shows the room it made. */
   onStayAfterSave?: (saved: T) => void;
   /** The form holding the changes, if a form does, whose fields Save checks first. */
@@ -53,7 +54,7 @@ interface Props<T> {
  * Forward, or signing out, first asks whether to save or discard them, and reloading or closing the tab
  * has the browser ask.
  */
-export function UnsavedChanges<T>({ changed, stays, onSave, onStayAfterSave, form, description = ROOM_CHANGES }: Props<T>) {
+export function UnsavedChanges<T>({ changed, stays, onSave, onStayAfterSave, form, saveDisabled, description = ROOM_CHANGES }: Props<T>) {
   const [asking, setAsking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -180,7 +181,7 @@ export function UnsavedChanges<T>({ changed, stays, onSave, onStayAfterSave, for
           <button
             ref={saveButton}
             type="button"
-            disabled={saving}
+            disabled={saving || saveDisabled}
             onClick={() => void save()}
             className={MAIN_ACTION}
           >

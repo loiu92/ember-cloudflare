@@ -1775,6 +1775,7 @@ async function extendGuestStay(request: Request, env: Env, roomId: string, userI
   const guest = await workspace(env).extendGuestStay(credentials, roomId, userId, change.until);
   if (!guest) return problem(401, "Not signed in");
   if (guest === "not found") return problem(404, ROOM_NOT_FOUND);
+  if (guest === "not later") return problem(422, "Pick a time after the current stay ends");
   if (guest === "forbidden") return problem(403, "Only administrators can extend a guest's stay");
   if (guest === "passed") return problem(422, "Pick a time that hasn't passed yet");
   return json({ guest } satisfies GuestAnswer);

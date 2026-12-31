@@ -834,6 +834,26 @@ describe("What a guest hears once their stay has passed", () => {
 });
 
 describe("Extending and ending a stay", () => {
+  it("refuses scheduled delivery after expiry even before the workspace alarm sweeps the stay", async () => {
+    const host = await setUp();
+    const { id: room } = await createRoom("Designers", { closedTo: [host.user.id] });
+    const { userId } = await addGuest(host, room, "Pat");
+    expect(await workspaceStub().scheduledWriter(room, userId)).toMatchObject({ id: userId });
+    await expire(userId);
+    expect(await workspaceStub().scheduledWriter(room, userId)).toBeNull();
+    expect(await workspaceStub().scheduledWriter(room, host.user.id)).toMatchObject({ id: host.user.id });
+  });
+
+  it("refuses an extension that would shorten a live stay", async () => {
+    const host = await setUp();
+    const { id: room } = await createRoom("Designers", { closedTo: [host.user.id] });
+    const { userId, untilAt } = await addGuest(host, room, "Pat");
+    const until = new Date(Date.now() + 86_400_000).toISOString();
+    const response = await api(`/api/rooms/${room}/guests/${userId}`, { method: "PUT", headers: { Cookie: host.cookie }, body: JSON.stringify({ until }) });
+    expect(response.status).toBe(422);
+    expect(await workspaceSql("SELECT until_at FROM guest_stays WHERE user_id = ?", userId)).toEqual([{ until_at: Date.parse(untilAt) }]);
+  });
+
   it("extends a guest's stay, which reads as its settings mark them, and only for whoever can change the room", async () => {
     const host = await setUp();
     const room = (await createRoom("Designers", { closedTo: [host.user.id] })).id;

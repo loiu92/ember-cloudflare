@@ -172,7 +172,7 @@ describe("Room guests", () => {
     await waitFor(() => expect(extensions()).toHaveLength(1));
     expect(extensions()[0]!.path).toBe("/api/rooms/design/guests/g1");
     const month = new Date(extensions()[0]!.until);
-    expect(month.getTime() - Date.now()).toBeGreaterThan(29 * 24 * 60 * 60_000);
+    expect(month.getTime() - Date.parse(pat.guestUntil!)).toBe(30 * 24 * 60 * 60_000);
 
     await user.selectOptions(extendSpanOf("Pat Doe"), "Custom…");
     const field = within(rowOf("Pat Doe")).getByLabelText("Extend Pat Doe's stay until a time of your own") as HTMLInputElement;

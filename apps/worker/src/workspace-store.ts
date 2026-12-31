@@ -5715,7 +5715,7 @@ export class WorkspaceStore {
   async extendGuestStay(userId: UserId, roomId: RoomId, untilAt: number, now: number): Promise<boolean> {
     const [row] = await this.db.all(
       `UPDATE guest_stays SET until_at = ?3 WHERE user_id = ?1 AND room_id = ?2
-       AND guest_stays.until_at > ?4
+       AND guest_stays.until_at > ?4 AND guest_stays.until_at < ?3
        AND EXISTS (SELECT 1 FROM users WHERE users.id = guest_stays.user_id AND users.status = ${ACTIVE})
        RETURNING user_id`,
       userId,

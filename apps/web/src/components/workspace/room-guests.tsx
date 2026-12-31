@@ -44,7 +44,9 @@ interface Props {
   /** The room's guests, as its settings' people list marks them. */
   guests: RoomPerson[];
   /** Marks a guest as its stay's answer named them, adding one who isn't listed yet. */
-  onSaved: (guest: RoomGuest) => void;
+  onSaved: (guest: RoomGuest, added: boolean) => void;
+  onAdding?: (pending: boolean) => void;
+  savingRoom?: boolean;
   /** Stops marking a guest whose stay has ended, which takes them out of the list once it's heard of. */
   onEnded: (userId: UserId) => void;
   /** Says why something couldn't be saved, as the workspace's alerts do. */
@@ -52,7 +54,7 @@ interface Props {
 }
 
 /** A room's guests: each one's stay, extending or ending it, and the form that adds a guest. */
-export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props) {
+export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed, onAdding, savingRoom }: Props) {
   /** What the add form's fields hold, the name as it appears in the room. */
   const [name, setName] = useState("");
   const [picked, setPicked] = useState("");
@@ -74,23 +76,20 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
     );
 
   const send = (guest: UserId | null, go: () => Promise<void>) => {
+    if (guest === null) onAdding?.(true);
     busyWith(guest, true);
-    go().then(
-      () => {
-        if (mounted.current) busyWith(guest, false);
-      },
-      (error: unknown) => {
-        if (mounted.current) busyWith(guest, false);
-        onFailed(error);
-      },
-    );
+    void go().finally(() => {
+      if (!mounted.current) return;
+      busyWith(guest, false);
+      if (guest === null) onAdding?.(false);
+    }).catch(onFailed);
   };
 
   /** Adds a guest for the span picked, or for a day while none is, or "Custom…" is picked but empty. */
   const add = (until: string) =>
     send(null, async () => {
       const guest = await addGuest(roomId, name.trim(), until);
-      onSaved(guest);
+      onSaved(guest, true);
       setName("");
       setPicked("");
       setCustom("");
@@ -106,11 +105,11 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
   const pickCustom = (value: string) => setCustom(value);
 
   /** Extends a guest's stay for the span their picker picks, or opens the custom field for "Custom…". */
-  const pickExtend = (userId: UserId, value: string) => {
+  const pickExtend = ({ id: userId, guestUntil }: RoomPerson, value: string) => {
     setExtendsPicked((picked) => ({ ...picked, [userId]: value }));
     if (value === CUSTOM) return;
-    const until = spanUntil(value, "");
-    if (until !== null) extend(userId, until);
+    const span = SPANS.find(({ label }) => label === value);
+    if (span && guestUntil) extend(userId, span.untilOf(new Date(guestUntil)));
   };
 
   /** Picks a guest's custom field's time, which extends their stay until it, as it's typed whole. */
@@ -121,7 +120,7 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
   };
 
   const extend = (userId: UserId, until: string) =>
-    send(userId, async () => onSaved(await extendGuest(roomId, userId, until)));
+    send(userId, async () => onSaved(await extendGuest(roomId, userId, until), false));
 
   const end = (userId: UserId) =>
     send(userId, async () => {
@@ -156,7 +155,7 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
                     id={`extend_${guest.id}`}
                     value={extendsPicked[guest.id] ?? NOTHING}
                     disabled={working}
-                    onChange={(event) => pickExtend(guest.id, event.target.value)}
+                    onChange={(event) => pickExtend(guest, event.target.value)}
                     className={SELECT}
                   >
                     <option value={NOTHING}>Extend…</option>
@@ -192,7 +191,7 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
         className="flex flex-col gap-1.5"
         onSubmit={(event) => {
           event.preventDefault();
-          submit();
+          if (!savingRoom && !busy.add) submit();
         }}
       >
         <label htmlFor="guest_name" className="text-sm font-[550]">
@@ -235,7 +234,7 @@ export function RoomGuests({ roomId, guests, onSaved, onEnded, onFailed }: Props
         <p id="guest_until_note" className={NOTE}>
           Sign-in links expire after four hours. You can copy a fresh link from the guest’s profile while their stay is active.
         </p>
-        <Button type="submit" disabled={busy.add || name.trim() === ""} className="h-[42px] rounded-[9px] font-[550] touch:h-11">
+        <Button type="submit" disabled={savingRoom || busy.add || name.trim() === ""} className="h-[42px] rounded-[9px] font-[550] touch:h-11">
           Add guest
         </Button>
       </form>
