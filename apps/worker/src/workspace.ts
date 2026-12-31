@@ -6436,6 +6436,9 @@ export class Workspace extends DurableObject<Env> {
         this.knownBannedAddresses = null;
         if (queued) await this.revocationsQueued(now);
       }
+      // Banned guests are absent from the expiry schedule. With no reconnect queued to wake
+      // the outbox, restore the next deadline before a new session can outlive its stay.
+      if (unbanned && !queued) await this.scheduleDelivery();
       const listed = await this.directoryUser(unbanned ?? person);
       if (unbanned) await this.announce(listed);
       return listed;

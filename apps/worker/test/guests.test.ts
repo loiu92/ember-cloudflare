@@ -6,6 +6,8 @@ import { runInDurableObject } from "cloudflare:test";
 import {
   api,
   apiWith,
+  closeOf,
+  connect,
   cookieOf,
   createRoom,
   freshDeploy,
@@ -553,6 +555,31 @@ describe("One room, and nothing else", () => {
 });
 
 describe("Expiry", () => {
+  it("re-arms the stay deadline when unbanning a guest without any reconnections", async () => {
+    const host = await setUp();
+    const { id: room } = await createRoom("Designers", { closedTo: [host.user.id] });
+    const { userId, untilAt } = await addGuest(host, room, "Pat");
+    const ban = (method: "POST" | "DELETE") => api(`/api/users/${userId}/ban`, { method, headers: { Cookie: host.cookie } });
+    const alarm = () => runInDurableObject(workspaceStub(), (_workspace, state) => state.storage.getAlarm());
+
+    // No session for Pat yet, so lifting the ban has no shared address to reconnect.
+    expect((await ban("POST")).status).toBe(200);
+    await runAlarm();
+    expect(await alarm()).toBeNull();
+    expect((await ban("DELETE")).status).toBe(200);
+    expect(await alarm()).toBe(Date.parse(untilAt));
+
+    const guest = await guestSession("Pat");
+    const tab = await openWorkspaceSocket(guest);
+    const roomClosed = closeOf((await connect(room, guest)).ws);
+    await expire(userId);
+    await runAlarm();
+    await revoked();
+    expect(await roomClosed).toMatchObject({ code: CloseCode.Revoked });
+    expect(await tab.closed).toMatchObject({ code: CloseCode.Revoked });
+    expect(await signedIn(guest)).toBe(false);
+  });
+
   it("refuses a guest's sessions and every read once their stay has passed, before the alarm has run", async () => {
     const host = await setUp();
     const room = (await createRoom("Designers", { closedTo: [host.user.id] })).id;
