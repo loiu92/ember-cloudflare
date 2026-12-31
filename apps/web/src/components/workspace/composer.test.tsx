@@ -2739,6 +2739,32 @@ describe("Slash commands", () => {
     expect(input).toHaveValue("");
   });
 
+  it.each(["ordinary", "snippet"])("cancels a pending lookup when a later %s submission takes the draft", async (kind) => {
+    const onCommand = vi.fn<CommandRunner>(async () => true);
+    const { onSend, onRunCommand, input, user } = await showComposer({ servedCommands: [DEPLOY_COMMAND], onCommand });
+    let answer!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => (answer = resolve));
+    const lookup = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response);
+    await user.type(input, "/deploy");
+    await user.keyboard("{Enter}");
+    expect(lookup).toHaveBeenCalledOnce();
+    await user.clear(input);
+    if (kind === "snippet") {
+      await user.type(input, "/snippet draft");
+      await user.keyboard("{Enter}");
+      expect(await screen.findByRole("dialog", { name: "Create a text snippet" })).toBeVisible();
+    } else {
+      await user.type(input, "send this");
+      await user.keyboard("{Enter}");
+      await vi.waitFor(() => expect(onSend).toHaveBeenCalledExactlyOnceWith("<p>send this</p>", false));
+      await user.type(input, "/deploy production");
+    }
+    await act(async () => answer(Response.json({ commands: [DEPLOY_COMMAND], subscriptions: [] } satisfies Commands)));
+    expect(input).toHaveValue(kind === "snippet" ? "draft" : "/deploy production");
+    expect(onSend).toHaveBeenCalledTimes(kind === "snippet" ? 0 : 1);
+    expect(onRunCommand).not.toHaveBeenCalled();
+  });
+
   it.each([
     { draft: "hello there", refresh: false },
     { draft: "/mute #design", refresh: false },

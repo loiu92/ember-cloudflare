@@ -669,6 +669,13 @@ export function Composer({
   const [notACommand, setNotACommand] = useState<string | null>(null);
   // Whether a command is running, which another waits for.
   const running = useRef(false);
+  // A registry read belongs to one submission. Editing can change that submission's text,
+  // but consuming the draft or opening a snippet must retire the read before the next draft.
+  const pendingLookup = useRef<symbol | null>(null);
+  const openSnippet = () => {
+    pendingLookup.current = null;
+    setWritingSnippet(true);
+  };
   // Why the room wouldn't take what's written here, which went back to be changed, until something's sent.
   const [refusal, setRefusal] = useState<{ key: string; why: string } | null>(null);
   const placeholder = threadId !== undefined ? "Reply…" : `Message ${direct ? "" : "#"}${roomName}`;
@@ -921,6 +928,7 @@ export function Composer({
   // What's written is done with, as a command that's run is: the room hears you've stopped typing, and a
   // link's preview, asked for or added, goes with it, leaving the next message's links their own.
   const doneWith = (written: RichTextEditorHandle) => {
+    pendingLookup.current = null;
     written.clear();
     wrote(null);
     setUsage(null);
@@ -1062,7 +1070,7 @@ export function Composer({
       const left = bodyAfter(markup, 1 + typed.name.length);
       if (isBlankBody(left)) doneWith(written);
       else written.replace(left);
-      return setWritingSnippet(true);
+      return openSnippet();
     }
     if (running.current) return;
     running.current = true;
@@ -1082,20 +1090,20 @@ export function Composer({
     if (disabled || beingScheduled.current || sending.current) return;
     const written = editor.current;
     const command = written && onCommand && !written.isBlank() ? commandIn(written.value()) : null;
-    if (command?.command) return run(written!, command);
+    if (command?.command) {
+      pendingLookup.current = null;
+      return run(written!, command);
+    }
     if (written && !written.isBlank() && onRunCommand && commandFragmentOf(writtenBody(written.value()).plainText) !== null) {
-      if (running.current) return;
+      if (running.current || pendingLookup.current) return;
       void (async () => {
         // A cached miss gets one fresh lookup. Each wait can change the draft completely.
         for (const refresh of [false, true]) {
-          let known: Command[] | null;
-          running.current = true;
-          try {
-            known = await (refresh ? askAnew() : needCommands());
-          } finally {
-            // A built-in takes its own lock until its callback finishes.
-            running.current = false;
-          }
+          const lookup = Symbol();
+          pendingLookup.current = lookup;
+          const known = await (refresh ? askAnew() : needCommands());
+          if (pendingLookup.current !== lookup) return;
+          pendingLookup.current = null;
           const current = editor.current;
           if (!current || current.isBlank()) return;
           const markup = current.value();
@@ -1122,6 +1130,7 @@ export function Composer({
       })();
       return;
     }
+    pendingLookup.current = null;
     if (command) return run(written!, command);
     if (written && !written.isBlank()) sendWritten();
     else send();
@@ -1149,7 +1158,7 @@ export function Composer({
       event.preventDefault();
       event.stopPropagation();
       if (uploadsFiles(event)) fileField.current?.click();
-      else setWritingSnippet(true);
+      else openSnippet();
       return;
     }
     // Enter picks from an open list, such as the people to mention, and so does the menu of commands,
@@ -1345,7 +1354,7 @@ export function Composer({
             <AttachMenu
               disabled={disabled}
               onUpload={() => fileField.current?.click()}
-              onSnippet={() => setWritingSnippet(true)}
+              onSnippet={openSnippet}
               onRecordClip={clips ? recordClip : undefined}
               clipsInRow={() => shownInRow(videoClipButton.current)}
               drafts={drafts}
