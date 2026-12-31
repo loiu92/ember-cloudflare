@@ -1,5 +1,5 @@
 import { ASSISTANT_ID, type Directory, type DirectoryUser, type Me, type RoomGuest, type RoomId, type RoomSettings, CloseCode } from "@ember/protocol";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { NewWorkspace } from "@ember/protocol";
 import { runInDurableObject } from "cloudflare:test";
 import {
@@ -125,6 +125,46 @@ const revoked = () => vi.waitFor(async () => expect(await workspaceSql("SELECT *
 beforeEach(freshDeploy);
 
 describe("Adding a guest", () => {
+  it("refuses all three guest mutations queued behind the room creator's demotion", async () => {
+    const host = await setUp();
+    const creator = await signIn("Grace");
+    const role = (role: string) => api(`/api/account/users/${creator.user.id}`, {
+      method: "PATCH", headers: { Cookie: host.cookie }, body: JSON.stringify({ role }),
+    });
+    expect((await role("administrator")).status).toBe(200);
+    const { id: room } = await createRoom("Designers", { as: creator, closedTo: [creator.user.id, host.user.id] });
+    const guest = await addGuest(host, room, "Pat");
+    const path = `/api/rooms/${room}/guests/${guest.userId}`;
+    const headers = { Cookie: creator.cookie };
+    const until = new Date(Date.now() + 14 * 86_400_000).toISOString();
+
+    // Hold the queue so every request authenticates before the demotion commits.
+    let release!: () => void;
+    let queued!: MockInstance;
+    await runInDurableObject(workspaceStub(), (workspace) => {
+      const line = workspace as unknown as { oneAtATime(change: () => Promise<void>): Promise<void> };
+      void line.oneAtATime(() => new Promise<void>((resolve) => (release = resolve)));
+      queued = vi.spyOn(line, "oneAtATime");
+    });
+    const demoted = role("member");
+    let requests: Promise<Response[]>;
+    try {
+      await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(1), { timeout: 5_000 });
+      requests = Promise.all([
+        addGuestAs(creator, room, { name: "Quinn", until }),
+        api(path, { method: "PUT", headers, body: JSON.stringify({ until }) }),
+        api(path, { method: "DELETE", headers }),
+      ]);
+      await vi.waitFor(() => expect(queued).toHaveBeenCalledTimes(4), { timeout: 5_000 });
+    } finally {
+      await runInDurableObject(workspaceStub(), () => release());
+      queued.mockRestore();
+    }
+    expect((await demoted).status).toBe(200);
+    expect((await requests).map(({ status }) => status)).toEqual([403, 403, 403]);
+    expect(await workspaceSql("SELECT user_id, until_at FROM guest_stays")).toEqual([{ user_id: guest.userId, until_at: Date.parse(guest.untilAt) }]);
+  });
+
   it("adds a guest of one room, who is in it and its people list marks, and nobody else hears a room of it", async () => {
     const host = await setUp();
     const room = (await createRoom("Designers", { closedTo: [host.user.id] })).id;

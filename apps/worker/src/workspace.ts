@@ -6820,11 +6820,10 @@ export class Workspace extends DurableObject<Env> {
    * whatever the sign-in's flag says. Everyone's workspace sockets hear of them.
    */
   async addGuest(credentials: Credentials, roomId: RoomId, name: string, until: string): Promise<RoomGuest | "not found" | "forbidden" | "taken" | "agent's name" | "passed" | null> {
-    const session = await this.session(credentials);
-    if (!session) return null;
-    if (!session.administrator) return "forbidden";
-    const user = session.user;
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
     return this.oneAtATime(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
       const found = await this.store.roomToChange(roomId, user.id);
       if (!found) return "not found";
       if (!found.canAdminister) return "forbidden";
@@ -6850,11 +6849,10 @@ export class Workspace extends DurableObject<Env> {
    * workspace sockets hear of it.
    */
   async extendGuestStay(credentials: Credentials, roomId: RoomId, userId: UserId, until: string): Promise<RoomGuest | "not found" | "forbidden" | "passed" | null> {
-    const session = await this.session(credentials);
-    if (!session) return null;
-    if (!session.administrator) return "forbidden";
-    const user = session.user;
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
     return this.oneAtATime(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
       if (!(await this.store.roomToChange(roomId, user.id))?.canAdminister) return "forbidden";
       const now = Date.now();
       const untilAt = Date.parse(until);
@@ -6877,11 +6875,10 @@ export class Workspace extends DurableObject<Env> {
    * unless whoever asks can change the room and their stay is in it, or null without a valid session.
    */
   async endGuestStay(credentials: Credentials, roomId: RoomId, userId: UserId): Promise<"ended" | "not found" | "forbidden" | null> {
-    const session = await this.session(credentials);
-    if (!session) return null;
-    if (!session.administrator) return "forbidden";
-    const user = session.user;
-    return this.afterQueuing(async () => {
+    const user = await this.authenticate(credentials);
+    if (!user) return null;
+    return this.closingSockets(async () => {
+      if (!(await this.store.isAdministrator(user.id))) return "forbidden";
       if (!(await this.store.roomToChange(roomId, user.id))?.canAdminister) return "forbidden";
       // A stay that has passed, or that was in another room, is not theirs to end here.
       const stay = await this.store.guestStayOf(userId);
