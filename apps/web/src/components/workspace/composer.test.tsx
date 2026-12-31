@@ -2527,6 +2527,14 @@ describe("Slash commands", () => {
     expect(screen.queryByRole("listbox", { name: "Commands" })).not.toBeInTheDocument();
   });
 
+  it("keeps arguments when completing a partial bot command", async () => {
+    serveCommands([DEPLOY_COMMAND]);
+    const { input, user } = await showComposer({ servedCommands: [DEPLOY_COMMAND] });
+    await user.type(input, "/de production");
+    await user.keyboard("{Enter}");
+    expect(input).toHaveValue("/deploy production");
+  });
+
   it("narrows the menu to what's typed, and Enter picks the highlighted one, completing it", async () => {
     serveCommands([DEPLOY_COMMAND, RESTART_COMMAND]);
     const { input, user } = await showComposer({ servedCommands: [DEPLOY_COMMAND, RESTART_COMMAND] });
@@ -2748,7 +2756,9 @@ describe("Slash commands", () => {
     if (refresh) {
       lookup.mockResolvedValueOnce(Response.json({ commands: [RESTART_COMMAND], subscriptions: [] } satisfies Commands));
       await user.type(input, "/");
-      await screen.findByRole("listbox", { name: "Commands" });
+      await vi.waitFor(() => expect(input).toHaveAttribute("data-commands", expect.stringContaining("rename")));
+      await vi.waitFor(() => expect(input).toHaveAttribute("data-commands", expect.stringContaining("restart")));
+      expect(screen.queryByRole("listbox", { name: "Commands" })).not.toBeInTheDocument();
       await user.type(input, "deploy");
     } else {
       await user.type(input, "/deploy");

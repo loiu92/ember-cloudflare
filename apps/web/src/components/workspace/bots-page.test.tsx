@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, DirectoryUser, RoomIconName, RoomId, SidebarRoom, UserId } from "@ember/protocol";
@@ -477,6 +477,38 @@ describe("Message events", () => {
     if (within(bot).queryAllByRole("group").length === 0) await openRooms(bot, "Build Bot");
     return within(within(bot).getByRole("group", { name: room })).getByRole("checkbox", { name: /every message/ }) as HTMLInputElement;
   }
+
+  it("disables subscriptions when their state could not be loaded", async () => {
+    serve(undefined, () => Response.json({ error: "Unavailable" }, { status: 500 }));
+    showPage();
+    const [build] = await listed(2);
+    expect(await tickOf(build!, "general")).toBeDisabled();
+  });
+
+  it("ignores an older subscription response arriving after a newer change", async () => {
+    let release!: (response: Response) => void;
+    const stale = new Promise<Response>((resolve) => (release = resolve));
+    const subscriptions = BUILD_BOT.rooms.map(({ id }) => ({ botId: BUILD_BOT.id, roomId: id }));
+    let reads = 0;
+    serve().mockImplementation(async (input, init) => {
+      if (init?.method === "PUT") return new Response(null, { status: 204 });
+      if (String(input).endsWith("/bots")) return Response.json({ bots: [BUILD_BOT, DEPLOY_BOT] });
+      if (String(input).endsWith("/shortcuts")) return Response.json({ shortcuts: [] });
+      if (++reads === 2) return stale;
+      return Response.json(reads === 1 ? NO_COMMANDS : { commands: [], subscriptions });
+    });
+    showPage();
+    const [build] = await listed(2);
+    const general = await tickOf(build!, "general");
+    const random = await tickOf(build!, "random");
+    await userEvent.click(general);
+    await waitFor(() => expect(reads).toBe(2));
+    await userEvent.click(random);
+    await waitFor(() => expect(random).toBeChecked());
+    await act(async () => release(Response.json({ commands: [], subscriptions: subscriptions.slice(0, 1) })));
+    expect(random).toBeChecked();
+    expect(general).toBeChecked();
+  });
 
   it("ticks a room to send the bot every message there, and unticks it again", async () => {
     const mock = serve(undefined, () => Response.json(NO_COMMANDS satisfies Commands));

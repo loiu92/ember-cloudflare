@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AVATAR_INVERT_DARK_REFUSED, BOT_ROOMS_REFUSED, botMessagesPath, botSlackPath, MAX_WEBHOOK_URL_LENGTH, parseBotChanges, parseNewBot } from "./bots";
+import { AVATAR_INVERT_DARK_REFUSED, BOT_ROOMS_REFUSED, botMessagesPath, botSlackPath, MAX_WEBHOOK_URL_LENGTH, parseBotChanges, parseNewCommand, parseNewBot } from "./bots";
 import { MAX_SHARED_ORDER, MAX_USER_NAME_LENGTH, NAME_RESERVED } from "./index";
 
 /** Two rooms' IDs, as the Workspace makes them. */
@@ -75,4 +75,8 @@ describe("Slack-compatible webhooks", () => {
     expect(botSlackPath("0mgk3x2a9b4c5a", "0mgk3x2a9b4c5e-Ab3dEf5hiJ7k")).toBe("/rooms/0mgk3x2a9b4c5a/0mgk3x2a9b4c5e-Ab3dEf5hiJ7k/slack");
     expect(botSlackPath("café", "1-a")).toBe("/rooms/caf%C3%A9/1-a/slack");
   });
+});
+
+it.each(["/Rename", "leave", "/kick", "huddle", "search", "shrug"])("reserves the built-in command %s", (name) => {
+  expect(parseNewCommand({ botId: "bot", name })).toBe("That name is a built-in command");
 });

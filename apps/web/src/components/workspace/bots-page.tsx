@@ -1,4 +1,4 @@
-import { useCallback, useContext, useEffect, useId, useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { RoomIconName, SidebarRoom } from "@ember/protocol";
 import { botMessagesPath, botSlackPath, type Bot, type BotRoom, type Command, type Commands, type Shortcut, type Shortcuts } from "@ember/protocol/bots";
 import type { RoomId, UserId } from "@ember/protocol";
@@ -79,9 +79,11 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
   const icons = useMemo(() => iconsOf(rooms), [rooms]);
   const { failed } = useAdministratorsOnly(onFailed);
   useTitle("Chat bots");
+  const refresh = useRef(0);
 
   useEffect(() => {
     let stopped = false;
+    const request = refresh.current;
     fetchBots().then(
       (bots) => !stopped && setBots(bots),
       (error: unknown) => {
@@ -90,39 +92,41 @@ export function BotsPage({ rooms, onFailed }: { rooms: SidebarRoom[] | null; onF
       },
     );
     fetchCommands().then(
-      (loaded) => !stopped && setCommands(loaded),
+      (loaded) => !stopped && request === refresh.current && setCommands(loaded),
       (error: unknown) => {
         // The addresses below work without them, so why they didn't come is said under the list, as a
         // session that's ended goes to sign in.
-        if (!stopped) isSignedOut(error) ? failed(error) : setCommandsError(error);
+        if (!stopped && request === refresh.current) isSignedOut(error) ? failed(error) : setCommandsError(error);
       },
     );
     fetchShortcuts().then(
-      (loaded) => !stopped && setShortcuts(loaded),
+      (loaded) => !stopped && request === refresh.current && setShortcuts(loaded),
       (error: unknown) => {
-        if (!stopped) isSignedOut(error) ? failed(error) : setShortcutsError(error);
+        if (!stopped && request === refresh.current) isSignedOut(error) ? failed(error) : setShortcutsError(error);
       },
     );
     return () => void (stopped = true);
   }, [failed]);
 
   const listed = bots && listedNow(bots, people);
-  // Reads the commands and the shortcuts again, as registering or forgetting one, or ticking a room,
-  // changes them.
+  // Only the latest refresh may replace either list after a mutation.
   const commandsChanged = useCallback(() => {
+    const request = ++refresh.current;
     fetchCommands().then(
       (loaded) => {
+        if (request !== refresh.current) return;
         setCommands(loaded);
         setCommandsError(null);
       },
-      (error: unknown) => !isSignedOut(error) && setCommandsError(error),
+      (error: unknown) => request === refresh.current && !isSignedOut(error) && setCommandsError(error),
     );
     fetchShortcuts().then(
       (loaded) => {
+        if (request !== refresh.current) return;
         setShortcuts(loaded);
         setShortcutsError(null);
       },
-      (error: unknown) => !isSignedOut(error) && setShortcutsError(error),
+      (error: unknown) => request === refresh.current && !isSignedOut(error) && setShortcutsError(error),
     );
   }, []);
 
@@ -248,7 +252,7 @@ function BotItem({ bot, commands, shortcuts, onChanged, icons }: { bot: Bot; com
       {open && (
         <ul id={roomsId} aria-label={`Rooms for ${bot.name}`} className="flex flex-col rounded-[10px] border bg-background">
           {bot.rooms.map((room) => (
-            <RoomItem key={room.id} room={room} icon={icons.get(room.id) ?? null} bot={bot} startsOpen={bot.rooms.length === 1} listening={itsRooms.has(room.id)} onTick={ticked} />
+            <RoomItem key={room.id} room={room} icon={icons.get(room.id) ?? null} bot={bot} startsOpen={bot.rooms.length === 1} listening={commands && itsRooms.has(room.id)} onTick={ticked} />
           ))}
         </ul>
       )}
@@ -263,7 +267,7 @@ function BotItem({ bot, commands, shortcuts, onChanged, icons }: { bot: Bot; com
  * post to the room as `bot`, and its Slack-compatible webhook, in a group named for the room. A bot's only
  * room starts open, as there's no other to choose.
  */
-function RoomItem({ room, icon, bot, startsOpen, listening, onTick }: { room: BotRoom; icon: RoomIconName | null; bot: Bot; startsOpen: boolean; listening: boolean; onTick: (roomId: RoomId, subscribed: boolean) => void }) {
+function RoomItem({ room, icon, bot, startsOpen, listening, onTick }: { room: BotRoom; icon: RoomIconName | null; bot: Bot; startsOpen: boolean; listening: boolean | null; onTick: (roomId: RoomId, subscribed: boolean) => void }) {
   const [open, setOpen] = useState(startsOpen);
   const commandsId = useId();
   return (
@@ -285,7 +289,8 @@ function RoomItem({ room, icon, bot, startsOpen, listening, onTick }: { room: Bo
       <label className="flex min-h-[24px] cursor-pointer items-center gap-[7px] text-[13px] leading-[18px] text-message-muted touch:min-h-11">
         <input
           type="checkbox"
-          checked={listening}
+          disabled={listening === null}
+          checked={listening ?? false}
           onChange={(event) => onTick(room.id, event.target.checked)}
           className="m-0 size-4 flex-none cursor-pointer accent-foreground"
         />

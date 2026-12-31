@@ -1868,6 +1868,13 @@ describe("Threads", () => {
 });
 
 describe("Running a command", () => {
+  it("returns the command to the composer when the room goes away before answering", async () => {
+    const { result, unmount } = joinGeneral();
+    const pending = result.current.runCommand("deploy", "production");
+    unmount();
+    await expect(pending).resolves.toBe(false);
+  });
+
   it("refuses one longer than a frame takes, saying so, and sends nothing", async () => {
     const sent: ClientFrame[] = [];
     const warnings: string[] = [];
