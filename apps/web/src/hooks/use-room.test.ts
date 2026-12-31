@@ -1867,6 +1867,18 @@ describe("Threads", () => {
   });
 });
 
+it("matches overlapping runs of the same shortcut even when the second answers first", async () => {
+  const { result } = joinGeneral();
+  const first = result.current.messageActions.runShortcut("m1", "deploy");
+  const second = result.current.messageActions.runShortcut("m1", "deploy");
+  const [a, b] = socket().sentOfType("shortcut.run").map((frame) => frame.shortcutRunId as string);
+  expect(a).not.toBe(b);
+  socket().receive({ type: "shortcut.ran", shortcutId: "deploy", shortcutRunId: b! });
+  await expect(second).resolves.toBe(true);
+  socket().receive({ type: "error", failed: "shortcut.run", message: "Failed", shortcutId: "deploy", shortcutRunId: a! });
+  await expect(first).resolves.toBe(false);
+});
+
 describe("Running a command", () => {
   it("requests the newest page before running a command from older history", async () => {
     const { result } = joinGeneral({ messages: [message("m1")], hasNewer: true });

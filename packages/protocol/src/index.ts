@@ -2315,10 +2315,10 @@ export type ClientFrame =
    * actions offers one. It goes on the room's own socket, as a `command.run` does, so whoever picked it
    * being in the room and no ban blocking them are the checks every change here gets, and the room
    * reports it to the bot the shortcut invokes, delivering the message as Slack tells a message_action,
-   * and answers `shortcut.ran`, or an `error`, with `shortcutId`, while the bot's answer reaches the
+   * and answers `shortcut.ran`, or an `error`, with the tab’s unique `shortcutRunId`, while the bot's answer reaches the
    * room as any message of its does.
    */
-  | { type: "shortcut.run"; shortcutId: string; messageId: string }
+  | { type: "shortcut.run"; shortcutId: string; shortcutRunId: string; messageId: string }
   | { type: "ping" };
 
 /**
@@ -2407,7 +2407,7 @@ export type ServerFrame =
   /** Answers command.run once the bot has answered the command: the bot's answer comes as any message of its does. */
   | { type: "command.ran"; commandId: string }
   /** Answers shortcut.run once the bot has answered the shortcut: the bot's answer comes as any message of its does. */
-  | { type: "shortcut.ran"; shortcutId: string }
+  | { type: "shortcut.ran"; shortcutId: string; shortcutRunId: string }
   /**
    * A message only this socket's person sees, new, or changed in place, by its id, as a call's card is
    * once it's answered. Those that still wait come again with a welcome, `resumed` or `thread.opened`.
@@ -2427,7 +2427,7 @@ export type ServerFrame =
    * click. `rewrite` says the room won't take a message for what it says, as one with a word Blocked words
    * keeps out, which is its writer's to change and send again.
    */
-  | { type: "error"; message: string; clientMessageId?: string; clientMessageIds?: string[]; scheduledId?: string; clickId?: string; commandId?: string; shortcutId?: string; failed?: ClientFrame["type"]; rewrite?: true }
+  | { type: "error"; message: string; clientMessageId?: string; clientMessageIds?: string[]; scheduledId?: string; clickId?: string; commandId?: string; shortcutId?: string; shortcutRunId?: string; failed?: ClientFrame["type"]; rewrite?: true }
   | { type: "pong" };
 
 /**
@@ -2953,7 +2953,9 @@ export function parseClientFrame(raw: string): ClientFrame | null {
       return name && text !== null ? { type: f.type, commandId: f.commandId, name, text } : null;
     }
     case "shortcut.run":
-      return id(f.shortcutId) && id(f.messageId) ? { type: f.type, shortcutId: f.shortcutId, messageId: f.messageId } : null;
+      return id(f.shortcutId) && id(f.shortcutRunId) && id(f.messageId)
+        ? { type: f.type, shortcutId: f.shortcutId, shortcutRunId: f.shortcutRunId, messageId: f.messageId }
+        : null;
     case "typing.start":
     case "typing.stop":
     case "ping":

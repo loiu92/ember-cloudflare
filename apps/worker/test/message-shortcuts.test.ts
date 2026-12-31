@@ -63,7 +63,7 @@ const botsAnswering = (payload: unknown) => bots(async () => Response.json(paylo
 const sentIn = (delivery: Delivery) => JSON.parse(delivery.init.body as string) as Record<string, unknown>;
 
 /** Picks the shortcut `shortcutId` on the message `messageId`, as `client`'s More actions does. */
-const run = (client: Socket, shortcutId: string, messageId: string) => client.send({ type: "shortcut.run", shortcutId, messageId });
+const run = (client: Socket, shortcutId: string, messageId: string) => client.send({ type: "shortcut.run", shortcutRunId: "run1", shortcutId, messageId });
 
 beforeEach(freshDeploy);
 
@@ -126,7 +126,7 @@ describe("Running a shortcut", () => {
     const said = await post(kai, "Anyone there?");
 
     run(kai, shortcut.id, said.id);
-    expect(await kai.next("shortcut.ran")).toEqual({ type: "shortcut.ran", shortcutId: shortcut.id });
+    expect(await kai.next("shortcut.ran")).toEqual({ type: "shortcut.ran", shortcutRunId: "run1", shortcutId: shortcut.id });
 
     expect(delivered.map(({ url }) => url)).toEqual([WEBHOOK]);
     expect(delivered[0]!.init).toMatchObject({ method: "POST", redirect: "manual", headers: { "Content-Type": "application/json" } });
@@ -160,7 +160,7 @@ describe("Running a shortcut", () => {
     expect(reply).toMatchObject({ clientMessageId: replyId, parentId: root.id });
 
     run(inRoom, shortcut.id, reply.id);
-    expect(await inRoom.next("shortcut.ran")).toMatchObject({ type: "shortcut.ran", shortcutId: shortcut.id });
+    expect(await inRoom.next("shortcut.ran")).toMatchObject({ type: "shortcut.ran", shortcutRunId: "run1", shortcutId: shortcut.id });
     // The bot's answer is a reply of the thread, not a new message of the room's.
     expect((await inRoom.next("message.created")).message).toMatchObject({ creator: { id: bot.id }, parentId: root.id, plainText: "En français : « Bonjour ! »" });
     await settle(inRoom);
@@ -201,7 +201,7 @@ describe("Running a shortcut", () => {
 
     const unknown = crypto.randomUUID();
     run(kai, unknown, said.id);
-    expect(await kai.next("error")).toEqual({ type: "error", message: "There's no such shortcut here", shortcutId: unknown, failed: "shortcut.run" });
+    expect(await kai.next("error")).toEqual({ type: "error", message: "There's no such shortcut here", shortcutId: unknown, shortcutRunId: "run1", failed: "shortcut.run" });
 
     // The bot is in every open room but the closed ones, so a shortcut picked in one of those goes nowhere.
     const closed = await api("/api/rooms", { method: "POST", headers: { Cookie: ada.cookie }, body: JSON.stringify({ kind: "closed", name: "closed", memberIds: [ada.user.id] }) });
@@ -209,13 +209,13 @@ describe("Running a shortcut", () => {
     const { room } = (await closed.json()) as { room: { id: RoomId } };
     const adaThere = await connect(room.id, ada);
     run(adaThere, shortcut.id, said.id);
-    expect(await adaThere.next("error")).toEqual({ type: "error", message: "Deploy Bot isn't taking shortcuts here", shortcutId: shortcut.id, failed: "shortcut.run" });
+    expect(await adaThere.next("error")).toEqual({ type: "error", message: "Deploy Bot isn't taking shortcuts here", shortcutId: shortcut.id, shortcutRunId: "run1", failed: "shortcut.run" });
 
     // A message deleted before its shortcut's turn says so, and goes to no webhook.
     kai.send({ type: "message.delete", messageId: said.id });
     await kai.next("message.deleted");
     run(kai, shortcut.id, said.id);
-    expect(await kai.next("error")).toEqual({ type: "error", message: "That message no longer exists", shortcutId: shortcut.id, failed: "shortcut.run" });
+    expect(await kai.next("error")).toEqual({ type: "error", message: "That message no longer exists", shortcutId: shortcut.id, shortcutRunId: "run1", failed: "shortcut.run" });
     await settle(kai, adaThere);
     expect(delivered).toHaveLength(0);
   });
@@ -230,8 +230,8 @@ describe("Running a shortcut", () => {
     const ws = (await forwardUpgrade(general, { user: grace.user, sessionId: "s1", authorizedAt: Date.now(), address: grace.ip, banned: true })).webSocket!;
     ws.accept();
     const received = framesOf<ServerFrame>(ws);
-    ws.send(JSON.stringify({ type: "shortcut.run", shortcutId: shortcut.id, messageId: "m-any" }));
-    expect(await received.next("error")).toEqual({ type: "error", message: "Request failed (429)", shortcutId: shortcut.id, failed: "shortcut.run" });
+    ws.send(JSON.stringify({ type: "shortcut.run", shortcutRunId: "run1", shortcutId: shortcut.id, messageId: "m-any" }));
+    expect(await received.next("error")).toEqual({ type: "error", message: "Request failed (429)", shortcutId: shortcut.id, shortcutRunId: "run1", failed: "shortcut.run" });
     ws.close(1000);
   });
 });

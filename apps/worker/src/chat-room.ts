@@ -1356,8 +1356,8 @@ export class ChatRoom extends DurableObject<Env> {
       } catch (error) {
         console.error("ChatRoom frame failed", frame.type, error);
         const commandId = frame.type === "command.run" ? frame.commandId : undefined;
-        const shortcutId = frame.type === "shortcut.run" ? frame.shortcutId : undefined;
-        this.send(ws, { type: "error", message: "Something went wrong", ...aboutOf(frame), commandId, shortcutId, failed: frame.type });
+        const shortcut = frame.type === "shortcut.run" ? { shortcutId: frame.shortcutId, shortcutRunId: frame.shortcutRunId } : {};
+        this.send(ws, { type: "error", message: "Something went wrong", ...aboutOf(frame), commandId, ...shortcut, failed: frame.type });
       }
     });
   }
@@ -1388,8 +1388,8 @@ export class ChatRoom extends DurableObject<Env> {
     const now = new Date().toISOString();
     if (CHANGES.has(frame.type) && (ws.deserializeAttachment() as Attachment).banned) {
       const commandId = frame.type === "command.run" ? frame.commandId : undefined;
-      const shortcutId = frame.type === "shortcut.run" ? frame.shortcutId : undefined;
-      return this.send(ws, { type: "error", message: BANNED, ...aboutOf(frame), commandId, shortcutId, failed: frame.type });
+      const shortcut = frame.type === "shortcut.run" ? { shortcutId: frame.shortcutId, shortcutRunId: frame.shortcutRunId } : {};
+      return this.send(ws, { type: "error", message: BANNED, ...aboutOf(frame), commandId, ...shortcut, failed: frame.type });
     }
 
     switch (frame.type) {
@@ -1554,7 +1554,7 @@ export class ChatRoom extends DurableObject<Env> {
       case "shortcut.run": {
         // Whoever picked it is here, as the room has their socket, and a ban blocked from changing anything above.
         const waiting = this.shortcutting.get(user.id) ?? 0;
-        if (waiting >= SHORTCUTS_WAITING_EACH) return this.send(ws, { type: "error", message: TOO_MANY_SHORTCUTS, shortcutId: frame.shortcutId, failed: frame.type });
+        if (waiting >= SHORTCUTS_WAITING_EACH) return this.send(ws, { type: "error", message: TOO_MANY_SHORTCUTS, shortcutId: frame.shortcutId, shortcutRunId: frame.shortcutRunId, failed: frame.type });
         this.shortcutting.set(user.id, waiting + 1);
         // The bot answers in its own time, among the room's other deliveries, as it answers a command.
         this.ctx.waitUntil(this.deliverShortcut(store.roomId, ws, user, frame));
@@ -2367,7 +2367,8 @@ export class ChatRoom extends DurableObject<Env> {
       const waiting = (this.shortcutting.get(user.id) ?? 1) - 1;
       if (waiting > 0) this.shortcutting.set(user.id, waiting);
       else this.shortcutting.delete(user.id);
-      this.send(ws, failed === null ? { type: "shortcut.ran", shortcutId: shortcut.shortcutId } : { type: "error", message: failed, shortcutId: shortcut.shortcutId, failed: shortcut.type });
+      const { shortcutId, shortcutRunId } = shortcut;
+      this.send(ws, failed === null ? { type: "shortcut.ran", shortcutId, shortcutRunId } : { type: "error", message: failed, shortcutId, shortcutRunId, failed: shortcut.type });
     }
   }
 
