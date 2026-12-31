@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AVATAR_INVERT_DARK_REFUSED, BOT_ROOMS_REFUSED, botMessagesPath, botSlackPath, MAX_WEBHOOK_URL_LENGTH, parseBotChanges, parseNewCommand, parseNewBot } from "./bots";
-import { MAX_SHARED_ORDER, MAX_USER_NAME_LENGTH, NAME_RESERVED } from "./index";
+import { commandNameOf, endsCommandName, MAX_COMMAND_NAME_LENGTH, MAX_SHARED_ORDER, MAX_USER_NAME_LENGTH, NAME_RESERVED } from "./index";
 
 /** Two rooms' IDs, as the Workspace makes them. */
 const ROOMS = ["0mgk3x2a9b4c5a", "0mgk3x2a9b4c5b"];
@@ -79,4 +79,26 @@ describe("Slack-compatible webhooks", () => {
 
 it.each(["/Rename", "leave", "/kick", "huddle", "search", "shrug"])("reserves the built-in command %s", (name) => {
   expect(parseNewCommand({ botId: "bot", name })).toBe("That name is a built-in command");
+});
+
+describe("Slash command completion", () => {
+  it.each(["deploy-prod", "deploy_prod", "deploy2", "Deploy_2-QA"])("accepts every key and prefix of /%s", (name) => {
+    expect(commandNameOf("/" + name)).toBe(name.toLowerCase());
+    expect(endsCommandName("")).toBe(false);
+    for (let i = 0; i < name.length; i++) {
+      expect(endsCommandName(name[i]!)).toBe(false);
+      expect(endsCommandName(name.slice(0, i + 1))).toBe(false);
+    }
+  });
+
+  it.each([" ", "\n", "/", ".", "!"])("ends the prompt at %j", (separator) => {
+    expect(endsCommandName(separator)).toBe(true);
+    expect(endsCommandName("deploy" + separator + "prod")).toBe(true);
+    expect(commandNameOf("deploy" + separator + "prod")).toBeNull();
+  });
+
+  it("still requires a nonempty name within the registration limit", () => {
+    expect(commandNameOf("/")).toBeNull();
+    expect(commandNameOf("a".repeat(MAX_COMMAND_NAME_LENGTH + 1))).toBeNull();
+  });
 });
