@@ -2760,6 +2760,27 @@ describe("Slash commands", () => {
     expect(input).toHaveValue("");
   });
 
+  it.each(["quote", "returned message"])("does not submit a %s installed during a pending command lookup", async (kind) => {
+    const onCommand = vi.fn<CommandRunner>(async () => true);
+    const { composer, onSend, onRunCommand, input, user } = await showComposer({ servedCommands: [DEPLOY_COMMAND], onCommand });
+    let answer!: (response: Response) => void;
+    const response = new Promise<Response>((resolve) => (answer = resolve));
+    const lookup = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response);
+    await user.type(input, "/deploy production");
+    await user.keyboard("{Enter}");
+    expect(lookup).toHaveBeenCalledOnce();
+    if (kind === "quote") {
+      act(() => composer.current!.replace("<blockquote><p>Review this</p></blockquote><cite>Ada</cite><p><br></p>"));
+    } else {
+      await user.clear(input);
+      act(() => { expect(composer.current!.giveBack("<p>Try again</p>", "Refused", false)).toBe(true); });
+    }
+    await act(async () => answer(Response.json({ commands: [DEPLOY_COMMAND], subscriptions: [] } satisfies Commands)));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(onRunCommand).not.toHaveBeenCalled();
+    expect(input).toHaveValue(kind === "quote" ? "“Review this”\n\nAda" : "Try again");
+  });
+
   it.each(["ordinary", "snippet"])("cancels a pending lookup when a later %s submission takes the draft", async (kind) => {
     const onCommand = vi.fn<CommandRunner>(async () => true);
     const { onSend, onRunCommand, input, user } = await showComposer({ servedCommands: [DEPLOY_COMMAND], onCommand });
