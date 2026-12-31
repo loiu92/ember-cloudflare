@@ -227,7 +227,7 @@ export function schedulingOf({ send, listen }: SchedulingFrames): Scheduling {
  * `command.ran` once the bot has heard it, or says why it didn't, which the room shows. A room that lets
  * the page in again has lost the command's answer, if not the command, as it has a click's.
  */
-export function runCommandOf({ send, listen }: RoomFrames, warn: (message: string) => void, pending = new Set<() => void>()): (name: string, text: string) => Promise<boolean> {
+export function runCommandOf({ send, listen }: RoomFrames, warn: (message: string) => void, pending = new Set<() => void>(), toNewest?: () => void): (name: string, text: string) => Promise<boolean> {
   return (name, text) => {
     // One longer than a frame takes is refused before it's sent, that what's written stays to be cut
     // down: the room would drop the frame as unrecognized, with no `commandId` for an error to name,
@@ -236,6 +236,7 @@ export function runCommandOf({ send, listen }: RoomFrames, warn: (message: strin
       warn(COMMAND_TOO_LONG);
       return Promise.resolve(false);
     }
+    toNewest?.();
     const commandId = crypto.randomUUID();
     if (!send({ type: "command.run", commandId, name, text })) {
       warn("Not connected. Try again once you're reconnected.");
@@ -561,7 +562,7 @@ export function useRoom(roomId: string, me: User, onSessionChanged: (me: Me | nu
 
   const messageActions = useMemo(() => messageActionsOf(frames, warn), [frames, warn]);
   const scheduling = useMemo(() => schedulingOf({ send, listen: (listener) => listenForAnswers(answers, listener) }), [send, answers]);
-  const runCommand = useMemo(() => runCommandOf(frames, warn, pendingCommands.current), [frames, warn]);
+  const runCommand = useMemo(() => runCommandOf(frames, warn, pendingCommands.current, toNewest), [frames, warn, toNewest]);
 
   const dismissNotice = useCallback(() => dispatch({ type: "dismiss-notice" }), []);
   const givenBack = useCallback((clientMessageId: string, taken: boolean) => dispatch({ type: "given-back", clientMessageId, taken }), []);
