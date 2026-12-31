@@ -4385,12 +4385,23 @@ const STAY_PEOPLE_IN_ROOM = `SELECT users.id, users.name, 1 AS member
 /** The people with the ids in a JSON array, whatever their status. */
 export const PEOPLE_WITH_IDS = `SELECT id, name FROM users WHERE id IN (SELECT value FROM json_each(?))`;
 
+// Resolve attachments in one query per kind. A stay restricts even hand-written IDs, and
+// removing the writer from the room or reaching the deadline closes both lookups.
+const UNAVAILABLE_STAY = `guest_stays.until_at <= ?3 OR NOT EXISTS (
+  SELECT 1 FROM memberships WHERE room_id = guest_stays.room_id AND user_id = ?2)`;
+const MENTIONED_PEOPLE = `${PEOPLE_WITH_IDS}
+  AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE user_id = ?2 AND (
+    ${UNAVAILABLE_STAY} OR NOT EXISTS (
+      SELECT 1 FROM memberships WHERE room_id = guest_stays.room_id AND user_id = users.id)))`;
+
 /**
  * The rooms but DMs a JSON array ? names, each with its name if it's open, which everyone is in, and
  * otherwise with none: a private room's name isn't read for whoever may read what mentions it.
  */
 const MENTIONED_ROOMS = `SELECT id, CASE WHEN kind = 'open' THEN name END AS name FROM rooms
-  WHERE id IN (SELECT value FROM json_each(?)) AND kind <> 'direct'`;
+  WHERE id IN (SELECT value FROM json_each(?1)) AND kind <> 'direct'
+    AND NOT EXISTS (SELECT 1 FROM guest_stays WHERE user_id = ?2 AND (
+      ${UNAVAILABLE_STAY} OR guest_stays.room_id <> rooms.id))`;
 
 /**
  * The people a JSON array ?1 names whom ?2 can start a DM with, whatever their status: anyone, but an AI
@@ -7076,9 +7087,14 @@ export class WorkspaceStore {
     return this.db.all<User>(PEOPLE_WITH_IDS, JSON.stringify(ids));
   }
 
+  /** The people a writer can name. Bot card bodies have no guest writer. */
+  async mentionedPeople(ids: UserId[], writerId: UserId | null): Promise<User[]> {
+    return this.db.all<User>(MENTIONED_PEOPLE, JSON.stringify(ids), writerId, Date.now());
+  }
+
   /** The rooms but DMs with `ids` that exist, each named if it's open, and with a null name if it's private. */
-  async mentionedRooms(ids: RoomId[]): Promise<{ id: RoomId; name: string | null }[]> {
-    return this.db.all<{ id: RoomId; name: string | null }>(MENTIONED_ROOMS, JSON.stringify(ids));
+  async mentionedRooms(ids: RoomId[], writerId: UserId | null): Promise<{ id: RoomId; name: string | null }[]> {
+    return this.db.all<{ id: RoomId; name: string | null }>(MENTIONED_ROOMS, JSON.stringify(ids), writerId, Date.now());
   }
 
   /** The people with `ids` who exist, active or not, whom `askerId` can start a DM with (`DIRECT_PEOPLE`). */

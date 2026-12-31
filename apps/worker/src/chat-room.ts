@@ -914,7 +914,7 @@ export class ChatRoom extends DurableObject<Env> {
       }
       const inThread = await this.inThread(store, parentId, reply.alsoSend);
       if (inThread === null) return MESSAGE_GONE;
-      const body = await this.prepare(reply.body);
+      const body = await this.prepare(reply.body, sender.user.id);
       if (typeof body === "string") return body;
       return this.createMessage(store, sender.user, reply.clientMessageId, body, new Date().toISOString(), { inThread });
     });
@@ -972,8 +972,8 @@ export class ChatRoom extends DurableObject<Env> {
       if (inThread === null) return MESSAGE_GONE;
       // The tool checked the message's length, but not with the preview, which can take it past what a message holds.
       const withPreview = preview && `${markup}${previewAttachment(preview)}`;
-      const previewed = withPreview && withPreview.length <= MAX_MESSAGE_HTML_LENGTH ? await this.prepare(withPreview) : null;
-      const body = previewed && typeof previewed !== "string" ? previewed : await this.prepare(markup);
+      const previewed = withPreview && withPreview.length <= MAX_MESSAGE_HTML_LENGTH ? await this.prepare(withPreview, user.id) : null;
+      const body = previewed && typeof previewed !== "string" ? previewed : await this.prepare(markup, user.id);
       if (typeof body === "string") return body;
       return this.create(store, user, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
     });
@@ -994,7 +994,7 @@ export class ChatRoom extends DurableObject<Env> {
       const store = this.storeFor(roomId);
       if (joined) await this.writeJoinLines(store, [joined]);
       if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return answererGone(bot.id);
-      const body = await this.prepare(markup);
+      const body = await this.prepare(markup, bot.id);
       if (typeof body === "string") return body;
       await this.create(store, bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply" });
       return null;
@@ -1393,7 +1393,7 @@ export class ChatRoom extends DurableObject<Env> {
         if (message.cards) return this.send(ws, { type: "error", message: HAS_CARDS, failed: frame.type });
         if (message.huddle) return this.send(ws, { type: "error", message: OF_A_HANG, failed: frame.type });
         if (message.joined) return this.send(ws, { type: "error", message: A_JOIN_LINE, failed: frame.type });
-        const body = await this.prepare(frame.body);
+        const body = await this.prepare(frame.body, user.id);
         if (typeof body === "string") return this.send(ws, { type: "error", message: body, failed: frame.type });
         await this.edit(store, message, body, now);
         return;
@@ -1403,7 +1403,7 @@ export class ChatRoom extends DurableObject<Env> {
         const message = await store.findSent(user, frame.clientMessageId);
         if (!message || !takesLatePreview(message, now)) return;
         const markup = `${message.body}${previewAttachment(frame.preview)}`;
-        const body = markup.length > MAX_MESSAGE_HTML_LENGTH ? null : await this.prepare(markup);
+        const body = markup.length > MAX_MESSAGE_HTML_LENGTH ? null : await this.prepare(markup, user.id);
         if (body && typeof body !== "string") await this.addPreview(store, message, body, now);
         return;
       }
@@ -1529,7 +1529,7 @@ export class ChatRoom extends DurableObject<Env> {
   private async postWritten(store: MessageStore, user: User, written: Written, now: string): Promise<string | null> {
     const inThread = written.parentId === undefined ? undefined : await this.inThread(store, written.parentId, written.alsoSend === true);
     if (inThread === null) return MESSAGE_GONE;
-    const body = await this.prepare(written.body);
+    const body = await this.prepare(written.body, user.id);
     if (typeof body === "string") return body;
     await this.create(store, user, written.clientMessageId, body, now, { inThread });
     return null;
@@ -1549,7 +1549,7 @@ export class ChatRoom extends DurableObject<Env> {
     if (!theirs.some(({ clientMessageId }) => clientMessageId === frame.clientMessageId)) {
       if (theirs.length >= MAX_SCHEDULED_MESSAGES) return TOO_MANY_SCHEDULED;
       if (frame.parentId !== undefined && !(await this.inThread(store, frame.parentId, false))) return MESSAGE_GONE;
-      const body = await this.prepare(frame.body);
+      const body = await this.prepare(frame.body, user.id);
       if (typeof body === "string") return body;
       const { clientMessageId, parentId, alsoSend } = frame;
       const message = {
@@ -1583,7 +1583,7 @@ export class ChatRoom extends DurableObject<Env> {
     if (!message || message.creatorId !== user.id) return SCHEDULED_GONE;
     switch (frame.type) {
       case "scheduled.edit": {
-        const body = await this.prepare(frame.body);
+        const body = await this.prepare(frame.body, user.id);
         if (typeof body === "string") return body;
         await scheduled.edit(message.id, body.html, authorizedAt);
         return null;
@@ -1945,8 +1945,8 @@ export class ChatRoom extends DurableObject<Env> {
    * What the room keeps of a body a client sent, naming the people it mentions as they are now, or
    * why it keeps nothing, which is `BLOCKED_WORDS_REFUSED` when what its writer wrote has a blocked word.
    */
-  private async prepare(markup: string): Promise<PreparedBody | string> {
-    const read = await this.readBody(markup);
+  private async prepare(markup: string, writerId: UserId | null): Promise<PreparedBody | string> {
+    const read = await this.readBody(markup, writerId);
     if (typeof read === "string") return read;
     return (await this.hasBlockedWord(read.written)) ? BLOCKED_WORDS_REFUSED : read.body;
   }
@@ -1956,12 +1956,12 @@ export class ChatRoom extends DurableObject<Env> {
    * rooms as `mentionedRooms` names them, with what its writer wrote (`writtenText`), not yet checked for
    * blocked words, or why the room can't keep it.
    */
-  private async readBody(markup: string): Promise<{ body: PreparedBody; written: string } | string> {
+  private async readBody(markup: string, writerId: UserId | null): Promise<{ body: PreparedBody; written: string } | string> {
     const ids = userIdsIn(markup);
     const roomIds = roomIdsIn(markup).filter(isRoomId);
     const [mentioned, mentionedRooms] = await Promise.all([
-      ids.length === 0 ? [] : workspace(this.env).mentionedPeople(ids),
-      roomIds.length === 0 ? [] : workspace(this.env).mentionedRooms(roomIds),
+      ids.length === 0 ? [] : workspace(this.env).mentionedPeople(ids, writerId),
+      roomIds.length === 0 ? [] : workspace(this.env).mentionedRooms(roomIds, writerId),
     ]);
     const people = new Map<UserId, User>(mentioned.map((person) => [person.id, person]));
     const rooms = new Map<RoomId, MentionRoom>(mentionedRooms.map((room) => [room.id, room]));
@@ -1982,9 +1982,9 @@ export class ChatRoom extends DurableObject<Env> {
    */
   private async prepareWithCards(markup: string, cards: Card[]): Promise<StoredBody | string> {
     const kept = cards.length === 0 ? null : keptCards(cards);
-    if (!kept || kept.cards.length === 0) return this.prepare(markup);
+    if (!kept || kept.cards.length === 0) return this.prepare(markup, null);
     if (JSON.stringify(kept.cards).length > MAX_MESSAGE_HTML_LENGTH) return MESSAGE_TOO_LONG;
-    const read = await this.readBody(markup);
+    const read = await this.readBody(markup, null);
     if (typeof read === "string" && read !== EMPTY) return read;
     const { body: text, written } = typeof read === "string" ? { body: { html: "", plainText: "", mentions: [] }, written: "" } : read;
     const plainText = [text.plainText, kept.plainText].filter((line) => line !== "").join("\n");
@@ -2391,7 +2391,7 @@ export class ChatRoom extends DurableObject<Env> {
       const store = this.storeFor(roomId);
       const inThread = threadId === undefined ? undefined : await this.inThread(store, threadId, false);
       if (inThread === null) return THREAD_GONE;
-      const body = await this.prepare(text);
+      const body = await this.prepare(text, access.bot.id);
       if (typeof body === "string") return body;
       await this.create(store, access.bot, crypto.randomUUID(), body, new Date().toISOString(), { kind: "reply", inThread });
       return null;

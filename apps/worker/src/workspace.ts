@@ -7125,8 +7125,8 @@ export class Workspace extends DurableObject<Env> {
    * The people of `ids` who exist, whatever their status, for a room naming the people a message
    * mentions.
    */
-  async mentionedPeople(ids: UserId[]): Promise<User[]> {
-    return this.store.peopleWithIds(ids);
+  async mentionedPeople(ids: UserId[], writerId: UserId | null): Promise<User[]> {
+    return this.store.mentionedPeople(ids, writerId);
   }
 
   /**
@@ -7134,8 +7134,8 @@ export class Workspace extends DurableObject<Env> {
    * text: an open room by its name, and a private one as "private room", since not everyone who reads
    * the text, in a notification or a search, is in it.
    */
-  async mentionedRooms(ids: RoomId[]): Promise<MentionRoom[]> {
-    return (await this.store.mentionedRooms(ids)).map(({ id, name }) => ({ id, name: name ?? PRIVATE_ROOM_NAME }));
+  async mentionedRooms(ids: RoomId[], writerId: UserId | null): Promise<MentionRoom[]> {
+    return (await this.store.mentionedRooms(ids, writerId)).map(({ id, name }) => ({ id, name: name ?? PRIVATE_ROOM_NAME }));
   }
 
   /**

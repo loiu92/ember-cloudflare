@@ -1,4 +1,5 @@
 import { ASSISTANT_ID, type Directory, type DirectoryUser, type Me, type RoomGuest, type RoomId, type RoomSettings, CloseCode } from "@ember/protocol";
+import { MENTION_CONTENT_TYPE, ROOM_MENTION_CONTENT_TYPE, mentionSgid } from "@ember/richtext";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import type { NewWorkspace } from "@ember/protocol";
 import type { WorkspaceStore } from "../src/workspace-store";
@@ -12,6 +13,7 @@ import {
   createRoom,
   freshDeploy,
   openWorkspaceSocket,
+  post,
   signIn,
   shown,
   startUpload,
@@ -347,6 +349,20 @@ describe("One room, and nothing else", () => {
     expect((await api(`/api/users/${member.user.id}`, { headers: { Cookie: guest.cookie } })).status).toBe(404);
     // Nor once the answer would say nothing of anyone, as a stranger's would.
     expect((await api("/api/users/nowhere", { headers: { Cookie: guest.cookie } })).status).toBe(404);
+  });
+
+  it("resolves only the guest's room and its people in posted and edited message bodies", async () => {
+    const outside = await signIn("Grace");
+    const client = await connect(room, guest);
+    const mention = (id: string) => `<action-text-attachment content-type="${MENTION_CONTENT_TYPE}" sgid="${mentionSgid(id)}"></action-text-attachment>`;
+    const elsewhere = `<action-text-attachment content-type="${ROOM_MENTION_CONTENT_TYPE}" sgid="${other}"></action-text-attachment>`;
+    const body = `<p>Hi ${mention(host.user.id)} ${mention(outside.user.id)} ${elsewhere}</p>`;
+    const sent = await post(client, body);
+    expect(sent.mentions).toEqual([{ id: host.user.id, name: host.user.name }]);
+    expect(sent.plainText).toBe(`Hi @${host.user.name} ☒ ☒`);
+    expect(sent.body).not.toContain(outside.user.id);
+    client.send({ type: "message.update", messageId: sent.id, body: `<p>Edited ${mention(outside.user.id)}</p>` });
+    expect((await client.next("message.updated")).message).toMatchObject({ plainText: "Edited ☒", mentions: [] });
   });
 
   it("is offered their room's people to mention, and nobody else's room's", async () => {
