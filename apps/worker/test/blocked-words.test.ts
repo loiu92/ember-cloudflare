@@ -297,6 +297,15 @@ describe("names of rooms and files", () => {
 });
 
 describe("people", () => {
+  it("refuses a blocked phrase spanning the mood emoji and text", async () => {
+    const { ada } = await setUp();
+    const grace = await signIn("Grace");
+    await block(ada, "📣 limited offer");
+    const saved = await saveProfile(grace, { mood: { emoji: "📣", text: "limited offer", clearAt: null } });
+    expect(saved.status).toBe(422);
+    expect(await saved.json()).toEqual({ error: BLOCKED_WORDS_REFUSED });
+  });
+
   it("refuses a new name, username, bio, website or mood with a blocked word, but keeps one from before it was blocked", async () => {
     const { ada } = await setUp();
     const grace = await signIn("Grace");

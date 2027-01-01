@@ -6486,10 +6486,11 @@ export class Workspace extends DurableObject<Env> {
       if (!listed && profile.emailAddress === person.emailAddress && passwordDigest === null) return this.yourProfile(person, session);
       if (takesReservedName(person.name, profile.name)) return "name reserved";
       if (await this.takesAgentsName(person.name, profile.name)) return "agent's name";
-      const moodWords = !sameMood(profile.mood, person.mood) && profile.mood !== null ? profile.mood.text : null;
+      const mood = sameMood(profile.mood, person.mood) ? null : profile.mood;
+      const moodTexts = mood === null ? [] : [mood.emoji, mood.text, `${mood.emoji} ${mood.text}`];
       const newFields = (["name", "username", "bio", "website"] as const).filter((field) => profile[field] !== person[field]);
       const newTexts = newFields.flatMap((field) => (field === "website" && profile.website !== null ? [profile.website, readableWebsiteOf(profile.website)] : [profile[field]]));
-      if (await this.hasBlockedWord(...newTexts, moodWords, moodWords === null ? null : profile.mood?.emoji ?? null)) {
+      if (await this.hasBlockedWord(...newTexts, ...moodTexts)) {
         return "blocked words";
       }
       if (profile.username !== person.username && profile.username !== null && (await this.usernameTaken(profile.username, user.id))) return "username taken";
