@@ -15,6 +15,8 @@ export interface PushPayload {
   title: string;
   body: string;
   path: string;
+  /** Browser retries replace the same visible notification. */
+  tag?: string;
 }
 
 /** What a push says of the room its message is in, or its hang. */
@@ -32,6 +34,7 @@ export interface PushedReply {
 
 /** A reminder that has come due, as its push keeps it. */
 export interface PushedReminder {
+  id: string;
   roomId: RoomId;
   messageId: string;
   /** The message's parent, for a reply: the push opens the thread at the reply. */
@@ -94,9 +97,10 @@ export function reportPayload(reporterName: string, subjectName: string, subject
  * keeps it, or "<who> wrote" for a message that had no text, and opening the message — a reply's in
  * its thread. A message that had a file keeps the file's name, which its plain text is.
  */
-export function reminderPayload({ roomId, messageId, parentId, creatorName, excerpt }: PushedReminder): PushPayload {
+export function reminderPayload({ id, roomId, messageId, parentId, creatorName, excerpt }: PushedReminder): PushPayload {
   return {
     title: "Reminder",
+    tag: `reminder:${id}`,
     body: excerpt === "" ? `${creatorName} wrote` : excerpt,
     path: parentId ? threadPath(roomId, parentId, messageId) : messagePath(roomId, messageId),
   };
@@ -107,8 +111,8 @@ export function reminderPayload({ roomId, messageId, parentId, creatorName, exce
  * and escaping Campfire's `encoded_message` writes it, which `JSON.stringify`'s match. Its icon is the
  * workspace's logo. An invitation into a hang says so after them, as no push of Campfire's does.
  */
-export const encodedPush = ({ title, body, path }: PushPayload, badge: number, invitation = false): string =>
-  JSON.stringify({ title, options: { body, icon: "/account/logo", data: { path, badge, ...(invitation && { hang: true }) } satisfies PushData } });
+export const encodedPush = ({ title, body, path, tag }: PushPayload, badge: number, invitation = false): string =>
+  JSON.stringify({ title, options: { body, tag, icon: "/account/logo", data: { path, badge, ...(invitation && { hang: true }) } satisfies PushData } });
 
 const ELLIPSIS = "…";
 

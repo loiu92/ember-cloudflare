@@ -202,17 +202,17 @@ describe("Reminders", () => {
     const laptop = await subscribe(grace, "grace-laptop", laptops);
 
     const message = await post(ada, "<p>Back to this by noon</p>");
-    await remind(grace, room, message.id, soon());
+    const messageNotice = await (await remind(grace, room, message.id, soon())).json() as { reminder: Reminder };
     ada.send({ type: "message.create", clientMessageId: "reply", body: "<p>The reply itself</p>", parentId: message.id });
     const reply = (await ada.next("message.created")).message;
-    await remind(grace, room, reply.id, soon());
+    const replyNotice = await (await remind(grace, room, reply.id, soon())).json() as { reminder: Reminder };
     await makeRemindersDue();
 
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     await vi.waitFor(() => expect(pushed).toHaveLength(4));
     const notices = {
-      "Back to this by noon": { title: "Reminder", options: { body: "Back to this by noon", icon: "/account/logo", data: { path: `/rooms/${room}/@${message.id}`, badge: 0 } } },
-      "The reply itself": { title: "Reminder", options: { body: "The reply itself", icon: "/account/logo", data: { path: `/rooms/${room}/threads/${message.id}/@${reply.id}`, badge: 0 } } },
+      "Back to this by noon": { title: "Reminder", options: { tag: `reminder:${messageNotice.reminder.id}`, body: "Back to this by noon", icon: "/account/logo", data: { path: `/rooms/${room}/@${message.id}`, badge: 0 } } },
+      "The reply itself": { title: "Reminder", options: { tag: `reminder:${replyNotice.reminder.id}`, body: "The reply itself", icon: "/account/logo", data: { path: `/rooms/${room}/threads/${message.id}/@${reply.id}`, badge: 0 } } },
     };
     for (const [browser, endpoint] of [[phones, phone], [laptops, laptop]] as const) {
       const received = pushed.filter(({ endpoint: sentTo }) => sentTo === endpoint);
@@ -389,6 +389,9 @@ describe("Reminders", () => {
     await workspaceSql("UPDATE reminders SET push_tried_at = ?", Date.now() - REMINDER_PUSH_RETRY_MS - 1_000);
     expect(await runDurableObjectAlarm(workspaceStub())).toBe(true);
     expect(pushed).toHaveLength(2);
+    const tags = await Promise.all(pushed.map(async ({ body }) => JSON.parse(await browser.open(body)).options.tag));
+    expect(tags[0]).toMatch(/^reminder:.+/);
+    expect(tags[1]).toBe(tags[0]);
     expect(await workspaceSql("SELECT count(*) AS n FROM reminders WHERE pushed_at IS NOT NULL")).toEqual([{ n: 0 }]);
     expect(await heard(tab)).toEqual([]);
 

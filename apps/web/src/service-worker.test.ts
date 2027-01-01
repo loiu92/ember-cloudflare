@@ -39,6 +39,15 @@ describe("Service worker", () => {
     expect([...serviceWorker().listeners.keys()]).toEqual(["push", "notificationclick"]);
   });
 
+  it("passes the same notification tag to the browser on a reminder retry", async () => {
+    const { self, dispatch } = serviceWorker();
+    const options = { tag: "reminder:42", body: "Lunch?", data: { path: "/rooms/r1/@m1", badge: 0 } };
+    const event = { data: { json: () => ({ title: "Reminder", options }) } };
+    await dispatch("push", event);
+    await dispatch("push", event);
+    expect(self.registration.showNotification.mock.calls).toEqual([["Reminder", options], ["Reminder", options]]);
+  });
+
   it("shows a push as a notification with its title and options, and sets the app's badge to its count", async () => {
     const { self, dispatch } = serviceWorker();
     await dispatch("push", push({ path: "/rooms/r1", badge: 3 }));
