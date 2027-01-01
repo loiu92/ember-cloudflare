@@ -351,6 +351,12 @@ describe("One room, and nothing else", () => {
     expect((await api("/api/users/nowhere", { headers: { Cookie: guest.cookie } })).status).toBe(404);
   });
 
+  it("accepts mention lookups from rooms deployed before writer IDs were sent", async () => {
+    const workspace = workspaceStub();
+    expect(await workspace.mentionedPeople([host.user.id])).toMatchObject([{ id: host.user.id }]);
+    expect(await workspace.mentionedRooms([room])).toMatchObject([{ id: room }]);
+  });
+
   it("resolves only the guest's room and its people in posted and edited message bodies", async () => {
     const outside = await signIn("Grace");
     const client = await connect(room, guest);

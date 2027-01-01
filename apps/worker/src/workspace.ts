@@ -7132,10 +7132,12 @@ export class Workspace extends DurableObject<Env> {
   }
 
   /**
+   * Rooms still on the previous deployment omit the writer in both mention lookups.
+   *
    * The people of `ids` who exist, whatever their status, for a room naming the people a message
    * mentions.
    */
-  async mentionedPeople(ids: UserId[], writerId: UserId | null): Promise<User[]> {
+  async mentionedPeople(ids: UserId[], writerId: UserId | null = null): Promise<User[]> {
     return this.store.mentionedPeople(ids, writerId);
   }
 
@@ -7144,7 +7146,7 @@ export class Workspace extends DurableObject<Env> {
    * text: an open room by its name, and a private one as "private room", since not everyone who reads
    * the text, in a notification or a search, is in it.
    */
-  async mentionedRooms(ids: RoomId[], writerId: UserId | null): Promise<MentionRoom[]> {
+  async mentionedRooms(ids: RoomId[], writerId: UserId | null = null): Promise<MentionRoom[]> {
     return (await this.store.mentionedRooms(ids, writerId)).map(({ id, name }) => ({ id, name: name ?? PRIVATE_ROOM_NAME }));
   }
 
