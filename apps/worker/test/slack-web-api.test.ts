@@ -287,6 +287,17 @@ describe("Slack Web API editing", () => {
     expect(await historyOf(bot.key, channel)).toMatchObject({ messages: [{ text: "Plain" }, { text: "Queued" }] });
   });
 
+  it("keeps omitted text when clearing blocks and replacing attachments", async () => {
+    const { bot, general: channel } = await withBot();
+    const posted = await send("chat.postMessage", bot.key, { channel, text: "Deploy", attachments: [{ title: "Queued" }] });
+    const { ts } = await posted.json() as { ts: string };
+    const updated = await send("chat.update", bot.key, { channel, ts, blocks: [], attachments: [{ title: "Done" }] });
+    expect(await updated.json()).toMatchObject({ ok: true, text: "Deploy\nDone" });
+    const unchanged = await send("chat.update", bot.key, { channel, ts, blocks: "[]" });
+    expect(await unchanged.json()).toMatchObject({ ok: true, text: "Deploy\nDone" });
+    expect(await historyOf(bot.key, channel)).toMatchObject({ messages: [{ text: "Deploy\nDone" }] });
+  });
+
   it("retains blocks when replacing or clearing only attachments", async () => {
     const { bot, general: channel } = await withBot();
     const blocks = [{ type: "section", text: { type: "mrkdwn", text: "*Deploy*" } }];

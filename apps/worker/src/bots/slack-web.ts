@@ -188,17 +188,19 @@ async function chatUpdate(env: Env, request: Request): Promise<Response> {
   if (ts === "") return refused("message_not_found");
   // As `chat.postMessage` keeps them: an update without the bot's webhook would take the acting buttons
   // the message's card has.
+  const emptyList = (value: unknown) => Array.isArray(value) ? value.length === 0 : typeof value === "string" && /^\s*\[\s*\]\s*$/.test(value);
   const attachmentsOnly = fields.text === undefined && fields.blocks === undefined && fields.attachments !== undefined;
-  const clearAttachments = attachmentsOnly && (Array.isArray(fields.attachments)
-    ? fields.attachments.length === 0
-    : typeof fields.attachments === "string" && /^\s*\[\s*\]\s*$/.test(fields.attachments));
-  // An explicit clear may leave a nonempty message. The room validates it after merging retained cards.
-  const clearText = fields.text === "" && fields.blocks === undefined && fields.attachments === undefined;
-  const message = clearAttachments || clearText ? { markup: "", cards: [] } : slackMessage(fields, inChannel.access.takesClicks, true);
+  const clearBlocks = emptyList(fields.blocks);
+  const keepText = fields.text === undefined && clearBlocks;
+  const keepAttachments = fields.attachments === undefined;
+  // Validate explicit clears against the final message under the room's edit lock.
+  const clearOnly = (fields.text === "" || keepText || attachmentsOnly) &&
+    (fields.blocks === undefined || clearBlocks) && (keepAttachments || emptyList(fields.attachments));
+  const message = clearOnly ? { markup: "", cards: [] } : slackMessage(fields, inChannel.access.takesClicks, true);
   if (typeof message === "string") return refused(message);
   const edited = await env.CHAT_ROOM.getByName(inChannel.roomId).editBotMessage(
     inChannel.roomId, inChannel.access, ts, message.markup, message.cards,
-    attachmentsOnly ? "content" : fields.attachments === undefined ? "attachments" : undefined,
+    attachmentsOnly ? "content" : keepText ? (keepAttachments ? "text-and-attachments" : "text") : keepAttachments ? "attachments" : undefined,
   );
   if (edited === NOT_FOUND) return refused("message_not_found");
   if (edited === FORBIDDEN) return refused("cant_update_message");

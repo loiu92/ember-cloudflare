@@ -1065,7 +1065,7 @@ export class ChatRoom extends DurableObject<Env> {
    * turns the bot away, as `createBotMessage` does, or has no such message, `FORBIDDEN` when it's someone
    * else's, then why the room keeps nothing of `markup` and `cards`.
    */
-  async editBotMessage(roomId: RoomId, { bot, authorizedAt }: BotAccess, messageId: string, markup: string, cards: Card[] = [], retain?: "attachments" | "content"): Promise<Message | string> {
+  async editBotMessage(roomId: RoomId, { bot, authorizedAt }: BotAccess, messageId: string, markup: string, cards: Card[] = [], retain?: "attachments" | "content" | "text" | "text-and-attachments"): Promise<Message | string> {
     return this.serially(async () => {
       const now = new Date().toISOString();
       if (await this.revocationsFor(roomId).refuse([bot.id], authorizedAt)) return NOT_FOUND;
@@ -1073,10 +1073,10 @@ export class ChatRoom extends DurableObject<Env> {
       const message = await this.botsOwn(store, bot, messageId);
       if (typeof message === "string") return message;
       // Merge omitted fields with the version read under the room's edit lock.
+      if (retain === "content" || retain === "text" || retain === "text-and-attachments") markup = message.body;
       if (retain === "content") {
-        markup = message.body;
         cards = [...(message.cards ?? []).filter((card) => card.source === "blocks"), ...cards];
-      } else if (retain === "attachments") {
+      } else if (retain === "attachments" || retain === "text-and-attachments") {
         cards = [...cards, ...(message.cards ?? []).filter((card) => card.source === "attachment")];
       }
       const body = await this.prepareWithCards(markup, cards);
