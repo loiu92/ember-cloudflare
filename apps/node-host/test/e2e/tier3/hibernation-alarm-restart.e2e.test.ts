@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   createRoom,
+  E2E_ROOM_PROTOCOL,
   htmlParagraph,
   joinWorkspace,
   roomSocketPath,
@@ -365,7 +366,7 @@ describe("Tier 3 Pairwise 1: WS Hibernation + DO Eviction + Alarms + file: libSQ
     expect(roomInspection.adaFirstTag).toBe(ada.user.id);
     expect(roomInspection.bobFirstTag).toBe(bob.user.id);
     expect(roomInspection.adaAttachment?.["thread"]).toBe(rootCreated.message.id);
-    expect(roomInspection.adaAttachment?.["protocol"]).toBe(5);
+    expect(roomInspection.adaAttachment?.["protocol"]).toBe(E2E_ROOM_PROTOCOL);
     expect(roomInspection.adaAutoTs).toBeInstanceOf(Date);
     expect(roomInspection.adaAutoTs!.getTime()).toBeGreaterThanOrEqual(beforeEvictedPing);
 

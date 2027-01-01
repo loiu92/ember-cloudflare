@@ -147,7 +147,7 @@ describe("Tier 1 Area E: Standalone Node Loader, createNodeHost, createNodeServe
     expect(createdRoom.name).toBe("engineering");
   });
 
-  it("T1-E4: createNodeHost upgrades in-process room WebSocket (101) with protocol=5 and handles message.create", async () => {
+  it("T1-E4: createNodeHost upgrades in-process room WebSocket (101) with the current room protocol and handles message.create", async () => {
     const handle = await serverTracker.startHost();
     const { client, room } = await setupWorkspace(handle);
 

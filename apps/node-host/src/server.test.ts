@@ -21,7 +21,7 @@ import {
   type WorkerModule,
 } from "./index.ts";
 
-const ROOM_PROTOCOL = 5;
+const ROOM_PROTOCOL = 6;
 const activeSockets = new Set<WsClient>();
 const activeServers = new Set<NodeServer>();
 const activeHosts = new Set<NodeHost>();

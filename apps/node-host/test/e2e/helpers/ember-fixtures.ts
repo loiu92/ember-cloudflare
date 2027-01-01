@@ -162,7 +162,7 @@ export function deriveExpectedTablesFromMigrations(
 }
 
 // Verified Ember wire-protocol constants (zero imports from @ember/protocol).
-export const E2E_ROOM_PROTOCOL = 5;
+export const E2E_ROOM_PROTOCOL = 6;
 export const E2E_SETUP_TOKEN = "fedcba9876543210".repeat(4);
 export const E2E_UPLOAD_PART_SIZE = 10 * 1024 * 1024;
 export const E2E_MAX_PREVIEW_SIZE = 5 * 1024 * 1024;

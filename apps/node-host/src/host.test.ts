@@ -32,7 +32,7 @@ import {
   type WorkerModule,
 } from "./index.ts";
 
-const ROOM_PROTOCOL = 5;
+const ROOM_PROTOCOL = 6;
 const SETUP_TOKEN = "a".repeat(64);
 const RECOVERY_TOKEN = "b".repeat(64);
 
