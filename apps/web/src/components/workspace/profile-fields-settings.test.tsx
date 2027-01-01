@@ -190,6 +190,9 @@ describe("Profile fields on workspace settings", () => {
     const choices = within(form).getByLabelText("Choices, one per line");
     expect(choices).toHaveValue("she/her\nthey/them");
     await user.clear(choices);
+    await user.click(within(form).getByRole("button", { name: "Save" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(PROFILE_FIELD_OPTIONS_REFUSED);
+    expect(sent()).toEqual([]);
     await user.type(choices, "she/her\nhe/him\nthey/them");
     await user.click(within(form).getByRole("button", { name: "Save" }));
     await waitFor(() => expect(within(screen.getByRole("list", { name: "Profile fields" })).getByText("Set choices: she/her, he/him, they/them")).toBeInTheDocument());

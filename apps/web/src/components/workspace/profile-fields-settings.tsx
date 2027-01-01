@@ -130,12 +130,14 @@ export function ProfileFieldsSettings({ onFailed }: Props) {
   /** Puts the pencil to `field`, with its name and choices in the form. */
   const edit = (field: ProfileField) => setEditing({ id: field.id, name: field.name, choices: linesOf(field.options) });
 
-  const saveEdited = (event: FormEvent) => {
+  const saveEdited = (event: FormEvent, field: ProfileField) => {
     event.preventDefault();
     if (editing === null || !editing.name.trim() || busy) return;
     const sent = editing;
+    const options = field.options === null ? null : choicesOf(sent.choices);
+    if (field.options !== null && options === null) return flash("alert", PROFILE_FIELD_OPTIONS_REFUSED);
     setBusy(sent.id);
-    shown(changeProfileField(sent.id, { name: sent.name.trim(), options: choicesOf(sent.choices) }), () => {
+    shown(changeProfileField(sent.id, { name: sent.name.trim(), options }), () => {
       // The form closes only while it still holds what was sent, so what's typed meanwhile stays.
       setEditing((typed) => (typed !== null && typed.id === sent.id && typed.name === sent.name && typed.choices === sent.choices ? null : typed));
       flash("notice", CHANGES_SAVED);
@@ -174,7 +176,7 @@ export function ProfileFieldsSettings({ onFailed }: Props) {
           {fields.map((field, at) => (
             <li key={field.id} className="border-t py-3 first:border-t-0 first:pt-0">
               {editing !== null && editing.id === field.id ? (
-                <form onSubmit={saveEdited} className={FORM} aria-label={`Edit ${field.name}`}>
+                <form onSubmit={(event) => saveEdited(event, field)} className={FORM} aria-label={`Edit ${field.name}`}>
                   <Field id={`edit_field_name_${field.id}`} label="Name">
                     <input
                       id={`edit_field_name_${field.id}`}
